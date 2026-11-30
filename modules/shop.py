@@ -7,7 +7,7 @@ from core.database import (
     get_inventory, consume_inventory_item, claim_pending_item_use_logs,
     mark_item_use_log_sent, mark_item_use_log_failed,
     claim_expired_cd_boost_notifications,
-    mark_cd_boost_notification_sent, mark_cd_boost_notification_failed,
+    mark_cd_boost_notification_sent,
     retirar_items_vencidos,
 )
 from core import cache
@@ -111,62 +111,24 @@ async def _dispatch_item_use_logs(bot, event_ids=None, limit: int = 25) -> int:
 
 
 async def _dispatch_cd_boost_expirations(bot, limit: int = 25) -> int:
-    """Publica expiraciones persistentes y conserva los fallos para reintento."""
+    """Descarta los avisos de fin de CD Boost: ya no se publican.
+
+    Se marcan como enviados para que no queden pendientes acumulados en la
+    base de datos ni se reintenten indefinidamente.
+    """
     pending = await claim_expired_cd_boost_notifications(limit=limit)
-    sent = 0
     for event in pending:
         try:
-            channel = bot.get_channel(LOG_CHANNEL_ID)
-            if channel is None:
-                channel = await bot.fetch_channel(LOG_CHANNEL_ID)
-            if not hasattr(channel, "send"):
-                raise RuntimeError(f"El canal {LOG_CHANNEL_ID} no permite mensajes")
-
-            await asyncio.wait_for(
-                channel.send(
-                    f"<@{event['user_id']}> Tu **Bebida Energetica** se ha terminado, "
-                    "tus cooldowns fueron restablecidos!",
-                    allowed_mentions=discord.AllowedMentions(
-                        everyone=False,
-                        roles=False,
-                        users=True,
-                        replied_user=False,
-                    ),
-                ),
-                timeout=10,
-            )
             await mark_cd_boost_notification_sent(
                 event["user_id"],
                 event["notification_id"],
             )
-            sent += 1
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            retry_after = min(
-                900,
-                5 * (2 ** min(event["notification_attempts"], 8)),
-            )
-            try:
-                await mark_cd_boost_notification_failed(
-                    event["user_id"],
-                    event["notification_id"],
-                    f"{type(error).__name__}: {error}",
-                    retry_after,
-                )
-            except Exception:
-                logger.exception(
-                    "No se pudo actualizar el reintento del aviso cd_boost de %s",
-                    event["user_id"],
-                )
-            logger.warning(
-                "Aviso de expiración cd_boost pendiente para %s; "
-                "se reintentará en %ss: %s",
+        except Exception:
+            logger.exception(
+                "No se pudo descartar el aviso cd_boost de %s",
                 event["user_id"],
-                retry_after,
-                error,
             )
-    return sent
+    return 0
 
 
 # ── CONFIRMACION DE COMPRA ─────────────────────────────
@@ -1182,10 +1144,12 @@ class Shop(commands.Cog):
             try:
                 retiradas = 0
                 repuestas = 0
+                detalles = []
                 while True:
                     resultado = await retirar_items_vencidos(ITEM_EXPIRATION_BATCH_SIZE)
                     retiradas += resultado["unidades_retiradas"]
                     repuestas += resultado["stock_repuesto"]
+                    detalles.extend(resultado.get("detalles") or [])
                     if resultado["lotes"] < ITEM_EXPIRATION_BATCH_SIZE:
                         break
 
@@ -1197,6 +1161,7 @@ class Shop(commands.Cog):
                         await channel.send(
                             "Varios items vencidos fueron retirados y reestablecidos al Stock en **/tienda** 😉"
                         )
+                await self._publicar_vencimientos(detalles)
                 if retiradas:
                     logger.info(
                         "Retirados %s item(s) vencidos; %s unidad(es) repuestas al stock.",
@@ -1208,6 +1173,72 @@ class Shop(commands.Cog):
             except Exception:
                 logger.exception("Error procesando vencimientos de inventario")
             await asyncio.sleep(ITEM_EXPIRATION_WORKER_SECONDS)
+
+    async def _publicar_vencimientos(self, detalles):
+        """Publica en el canal de logs los ítems vencidos y devueltos al stock."""
+        if not detalles:
+            return
+
+        channel = self.bot.get_channel(LOG_CHANNEL_ID)
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(LOG_CHANNEL_ID)
+            except Exception:
+                logger.exception(
+                    "No se pudo obtener el canal de logs de vencimientos"
+                )
+                return
+        if not hasattr(channel, "send"):
+            logger.warning(
+                "El canal de logs de vencimientos (%s) no permite mensajes",
+                LOG_CHANNEL_ID,
+            )
+            return
+
+        agrupados = {}
+        for detalle in detalles:
+            cantidad = int(detalle.get("cantidad") or 0)
+            if cantidad <= 0:
+                continue
+            item_id = detalle.get("item_id")
+            actual = agrupados.get(item_id)
+            if actual is None:
+                agrupados[item_id] = {
+                    "item_id": item_id,
+                    "nombre": detalle.get("nombre") or f"Ítem {item_id}",
+                    "cantidad": cantidad,
+                }
+            else:
+                actual["cantidad"] += cantidad
+
+        for detalle in agrupados.values():
+            cantidad = int(detalle["cantidad"])
+            nombre = detalle["nombre"]
+            if cantidad == 1:
+                mensaje = (
+                    f"{cantidad} {nombre} ha vencido en el inventario de alguien "
+                    "y ha sido devuelto a la tienda para ser comprado nuevamente!"
+                )
+            else:
+                mensaje = (
+                    f"{cantidad} {nombre} han vencido en el inventario de alguien "
+                    "y han sido devueltos a la tienda para ser comprados nuevamente!"
+                )
+            try:
+                await asyncio.wait_for(
+                    channel.send(
+                        mensaje,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    ),
+                    timeout=10,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "No se pudo publicar el vencimiento del ítem %s",
+                    detalle.get("item_id"),
+                )
 
     async def info(self, ctx, *, nombre: str = None):
         if nombre is None:

@@ -2862,20 +2862,26 @@ async def get_inventory(user_id):
 
 
 async def _descontar_lotes_vencibles(conn, user_id: int, item_id: int, cantidad: int):
-    """Descuenta primero los lotes con vencimiento más próximo."""
+    """Descuenta los lotes vigentes con vencimiento más próximo.
+
+    Los lotes ya vencidos no se consumen aquí: los retira el worker de
+    caducidad y, si siguen íntegros, los repone al stock de la tienda.
+    """
+    ahora = time.time()
     restante = cantidad
     while restante > 0:
         lote = await conn.fetchrow(
             """
             SELECT id, cantidad, stock_unidades
             FROM inventario_vencimientos
-            WHERE user_id=$1 AND item_id=$2
+            WHERE user_id=$1 AND item_id=$2 AND expira_en > $3
             ORDER BY expira_en, id
             FOR UPDATE SKIP LOCKED
             LIMIT 1
             """,
             user_id,
             item_id,
+            ahora,
         )
         if not lote:
             return
@@ -2913,17 +2919,20 @@ async def retirar_items_vencidos(limit: int = 500) -> dict:
     usuarios_afectados = set()
     items_afectados = set()
     stock_por_item = {}
+    detalle_por_item = {}
     unidades_retiradas = 0
 
     async with pool.acquire() as conn:
         async with conn.transaction():
             lotes = await conn.fetch(
                 """
-                SELECT id, user_id, item_id, cantidad, stock_unidades
-                FROM inventario_vencimientos
-                WHERE expira_en <= $1
-                ORDER BY expira_en, id
-                FOR UPDATE SKIP LOCKED
+                SELECT iv.id, iv.user_id, iv.item_id, iv.cantidad,
+                       iv.stock_unidades, i.nombre
+                FROM inventario_vencimientos iv
+                LEFT JOIN items i ON i.id = iv.item_id
+                WHERE iv.expira_en <= $1
+                ORDER BY iv.expira_en, iv.id
+                FOR UPDATE OF iv SKIP LOCKED
                 LIMIT $2
                 """,
                 ahora,
@@ -2972,10 +2981,24 @@ async def retirar_items_vencidos(limit: int = 500) -> dict:
                     unidades_retiradas += retirar
 
                     if retirar == lote["cantidad"] and lote["stock_unidades"]:
-                        stock_por_item[lote["item_id"]] = (
-                            stock_por_item.get(lote["item_id"], 0)
+                        item_id = lote["item_id"]
+                        stock_por_item[item_id] = (
+                            stock_por_item.get(item_id, 0)
                             + int(lote["stock_unidades"])
                         )
+                        detalle = detalle_por_item.setdefault(
+                            item_id,
+                            {
+                                "item_id": item_id,
+                                "nombre": (
+                                    lote["nombre"]
+                                    if "nombre" in lote and lote["nombre"]
+                                    else f"Ítem {item_id}"
+                                ),
+                                "cantidad": 0,
+                            },
+                        )
+                        detalle["cantidad"] += retirar
 
                 await conn.execute(
                     "DELETE FROM inventario_vencimientos WHERE id=$1",
@@ -2983,6 +3006,7 @@ async def retirar_items_vencidos(limit: int = 500) -> dict:
                 )
 
             stock_repuesto = 0
+            detalles = []
             for item_id, unidades in stock_por_item.items():
                 row = await conn.fetchrow(
                     """
@@ -2996,6 +3020,7 @@ async def retirar_items_vencidos(limit: int = 500) -> dict:
                 )
                 if row is not None:
                     stock_repuesto += unidades
+                    detalles.append(detalle_por_item[item_id])
 
     for user_id in usuarios_afectados:
         cache.invalidate_inventory_cache(user_id)
@@ -3006,6 +3031,7 @@ async def retirar_items_vencidos(limit: int = 500) -> dict:
         "unidades_retiradas": unidades_retiradas,
         "items_distintos": len(items_afectados),
         "stock_repuesto": stock_repuesto,
+        "detalles": detalles,
     }
 
 

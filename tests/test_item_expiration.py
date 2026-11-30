@@ -161,6 +161,61 @@ class InventoryExpirationStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[:3], (42, 7, 2))
         self.assertEqual(args[3] - args[4], 3 * 86400)
 
+    async def test_consumption_skips_expired_lots(self):
+        conn = MagicMock()
+        conn.fetchrow = AsyncMock(return_value=None)
+        conn.execute = AsyncMock()
+
+        with patch("core.database.time.time", return_value=1000.0):
+            await database._descontar_lotes_vencibles(conn, 42, 7, 1)
+
+        sql = conn.fetchrow.await_args.args[0]
+        self.assertIn("expira_en > $3", sql)
+        self.assertEqual(conn.fetchrow.await_args.args[1:], (42, 7, 1000.0))
+        conn.execute.assert_not_awaited()
+
+    async def test_expired_lot_already_used_is_not_restocked(self):
+        conn = MagicMock()
+        statements = []
+
+        async def fetch(query, *_args):
+            if "FROM inventario_vencimientos" in query:
+                return [{
+                    "id": 2, "user_id": 42, "item_id": 7,
+                    "cantidad": 1, "stock_unidades": 1,
+                }]
+            return []
+
+        async def fetchrow(_query, *_args):
+            return None
+
+        async def execute(query, *_args):
+            statements.append(" ".join(query.split()))
+
+        conn.fetch = AsyncMock(side_effect=fetch)
+        conn.fetchrow = AsyncMock(side_effect=fetchrow)
+        conn.execute = AsyncMock(side_effect=execute)
+        conn.transaction.return_value = _AsyncContext(None)
+
+        with patch.object(database, "pool", _pool_for(conn)), \
+             patch.object(database.cache, "invalidate_inventory_cache") as invalidate, \
+             patch.object(
+                 database, "load_items_to_cache", new=AsyncMock(),
+             ) as reload:
+            result = await database.retirar_items_vencidos(500)
+
+        self.assertEqual(result["unidades_retiradas"], 0)
+        self.assertEqual(result["stock_repuesto"], 0)
+        self.assertTrue(any(
+            "DELETE FROM inventario_vencimientos" in sql for sql in statements
+        ))
+        self.assertFalse(any(
+            "UPDATE items" in call.args[0]
+            for call in conn.fetchrow.await_args_list
+        ))
+        invalidate.assert_not_called()
+        reload.assert_not_awaited()
+
     async def test_worker_removes_expired_lot_and_restocks_shop(self):
         conn = MagicMock()
         statements = []
@@ -170,6 +225,7 @@ class InventoryExpirationStorageTests(unittest.IsolatedAsyncioTestCase):
                 return [{
                     "id": 1, "user_id": 42, "item_id": 7,
                     "cantidad": 1, "stock_unidades": 1,
+                    "nombre": "Tarjeta de Credito",
                 }]
             return []
 
@@ -198,6 +254,11 @@ class InventoryExpirationStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["lotes"], 1)
         self.assertEqual(result["unidades_retiradas"], 1)
         self.assertEqual(result["stock_repuesto"], 1)
+        self.assertEqual(result["detalles"], [{
+            "item_id": 7,
+            "nombre": "Tarjeta de Credito",
+            "cantidad": 1,
+        }])
         invalidate.assert_called_once_with(42)
         reload.assert_awaited_once()
         self.assertTrue(any(
@@ -215,6 +276,90 @@ class InventoryExpirationStorageTests(unittest.IsolatedAsyncioTestCase):
             if "DELETE FROM inventario WHERE" in sql
         )
         self.assertLess(item_lock, inventory_delete)
+
+
+class CdBoostNotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_cd_boost_is_discarded_without_channel_message(self):
+        bot = MagicMock()
+        event = {
+            "user_id": 42,
+            "notification_id": "n1",
+            "notification_attempts": 0,
+            "source_item_name": "Bebida Energetica",
+        }
+        with patch(
+            "modules.shop.claim_expired_cd_boost_notifications",
+            new=AsyncMock(return_value=[event]),
+        ), patch(
+            "modules.shop.mark_cd_boost_notification_sent",
+            new=AsyncMock(),
+        ) as mark:
+            result = await shop._dispatch_cd_boost_expirations(bot, limit=25)
+
+        self.assertEqual(result, 0)
+        mark.assert_awaited_once_with(42, "n1")
+        bot.get_channel.assert_not_called()
+        bot.fetch_channel.assert_not_called()
+
+
+class ExpirationLogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expiration_log_mentions_item_quantity_and_restock(self):
+        channel = MagicMock()
+        channel.send = AsyncMock()
+        bot = MagicMock()
+        bot.get_channel.return_value = channel
+        cog = Shop(bot)
+
+        await cog._publicar_vencimientos([{
+            "item_id": 7,
+            "nombre": "Tarjeta de Credito",
+            "cantidad": 1,
+        }])
+
+        channel.send.assert_awaited_once()
+        self.assertEqual(
+            channel.send.await_args.args[0],
+            "1 Tarjeta de Credito ha vencido en el inventario de alguien "
+            "y ha sido devuelto a la tienda para ser comprado nuevamente!",
+        )
+        self.assertIn("allowed_mentions", channel.send.await_args.kwargs)
+        bot.get_channel.assert_called_once_with(shop.LOG_CHANNEL_ID)
+
+    async def test_expiration_log_uses_plural_and_one_message_per_item(self):
+        channel = MagicMock()
+        channel.send = AsyncMock()
+        bot = MagicMock()
+        bot.get_channel.return_value = channel
+        cog = Shop(bot)
+
+        await cog._publicar_vencimientos([
+            {"item_id": 7, "nombre": "Tarjeta de Credito", "cantidad": 2},
+            {"item_id": 8, "nombre": "Bebida Energetica", "cantidad": 3},
+        ])
+
+        self.assertEqual(channel.send.await_count, 2)
+        mensajes = [call.args[0] for call in channel.send.await_args_list]
+        self.assertIn("2 Tarjeta de Credito han vencido", mensajes[0])
+        self.assertIn("3 Bebida Energetica han vencido", mensajes[1])
+
+
+    async def test_expiration_log_groups_same_item_across_batches(self):
+        channel = MagicMock()
+        channel.send = AsyncMock()
+        bot = MagicMock()
+        bot.get_channel.return_value = channel
+        cog = Shop(bot)
+
+        await cog._publicar_vencimientos([
+            {"item_id": 7, "nombre": "Tarjeta de Credito", "cantidad": 1},
+            {"item_id": 7, "nombre": "Tarjeta de Credito", "cantidad": 2},
+        ])
+
+        channel.send.assert_awaited_once()
+        self.assertIn(
+            "3 Tarjeta de Credito han vencido",
+            channel.send.await_args.args[0],
+        )
 
 
 if __name__ == "__main__":
