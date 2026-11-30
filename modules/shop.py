@@ -27,9 +27,18 @@ PURPLE = 0x9B59B6
 SHOP_EXPIRE_SECONDS = 150
 SHOP_EXPIRED_MESSAGE = "Tienda Caducó, consulte la tienda nuevamente"
 ITEM_EXPIRATION_CHANNEL_ID = 1503028597005222091
-ITEM_EXPIRATION_WORKER_SECONDS = 24 * 60 * 60
+ITEM_EXPIRATION_WORKER_SECONDS = 2 * 60 * 60
 ITEM_EXPIRATION_BATCH_SIZE = 500
 _item_use_locks = {}
+
+
+def _log_worker_failure(task: asyncio.Task, name: str) -> None:
+    """Hace visible la muerte inesperada de un worker en los logs."""
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.error("El worker %s terminó inesperadamente.", name, exc_info=error)
 
 
 def _get_item_use_lock(user_id: int, item_id: int) -> asyncio.Lock:
@@ -842,6 +851,12 @@ class UseButton(discord.ui.Button):
                         "El item no fue consumido.",
                         ephemeral=True,
                     )
+                if consumption["reason"] == "expired":
+                    return await interaction.followup.send(
+                        f"⌛ **{item['nombre']}** venció y ya no puede utilizarse. "
+                        "El item no fue consumido.",
+                        ephemeral=True,
+                    )
                 return await interaction.followup.send(
                     f"❌ Ya no tienes **{item['nombre']}** disponible en tu inventario. "
                     "El rol no fue activado por este uso.",
@@ -1110,6 +1125,13 @@ class Shop(commands.Cog):
         self._item_expiration_task = None
 
     async def cog_load(self):
+        # discord.py 2.7 lanza RuntimeError en wait_until_ready() si se llama
+        # antes de login(). Los workers se crean en on_ready; en una recarga
+        # con el bot ya conectado se arrancan aquí para no esperar otro evento.
+        if self.bot.is_ready():
+            self._ensure_workers()
+
+    def _ensure_workers(self):
         from settings import TEST_MODE
         if TEST_MODE:
             return
@@ -1118,11 +1140,21 @@ class Shop(commands.Cog):
                 self._item_use_log_worker(),
                 name="item-use-log-outbox",
             )
+            self._item_use_log_task.add_done_callback(
+                lambda task: _log_worker_failure(task, "item-use-log-outbox")
+            )
         if self._item_expiration_task is None or self._item_expiration_task.done():
             self._item_expiration_task = asyncio.create_task(
                 self._item_expiration_worker(),
                 name="item-expiration-worker",
             )
+            self._item_expiration_task.add_done_callback(
+                lambda task: _log_worker_failure(task, "item-expiration-worker")
+            )
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        self._ensure_workers()
 
     def cog_unload(self):
         if self._item_use_log_task is not None:
@@ -1144,7 +1176,7 @@ class Shop(commands.Cog):
                 await asyncio.sleep(20)
 
     async def _item_expiration_worker(self):
-        """Limpia lotes vencidos cada 24h y repone los artículos recuperables."""
+        """Limpia lotes vencidos cada 2h y repone los artículos recuperables."""
         await self.bot.wait_until_ready()
         while not self.bot.is_closed():
             try:

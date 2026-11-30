@@ -33,6 +33,18 @@ BICHOS_VITAMIN_TRAINING_PCT = 30
 BICHOS_VITAMIN_HOURS = 1
 
 
+async def drop_halloween_tables() -> None:
+    """Retira únicamente los datos persistidos del sistema de dulces y Craft."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("DROP TABLE IF EXISTS halloween_craft_inventory")
+            await conn.execute("DROP TABLE IF EXISTS halloween_craft_items")
+            await conn.execute("DROP TABLE IF EXISTS halloween_candy_balances")
+            await conn.execute("DROP TABLE IF EXISTS halloween_candy_awards")
+    cache._inventory_cache.clear()
+    logger.info("Tablas de dulces y Craft retiradas.")
+
+
 async def init_bichos_tables() -> None:
     """Crea únicamente la base persistente de Bichos World."""
     async with pool.acquire() as conn:
@@ -838,6 +850,12 @@ async def init_db():
         await conn.execute("""
         CREATE INDEX IF NOT EXISTS inventario_vencimientos_usuario_item_idx
         ON inventario_vencimientos (user_id, item_id, expira_en, id)
+        """)
+        # Tablas creadas por versiones anteriores pueden no tener stock_unidades.
+        await conn.execute("""
+        ALTER TABLE inventario_vencimientos
+        ADD COLUMN IF NOT EXISTS stock_unidades
+        INTEGER NOT NULL DEFAULT 0 CHECK (stock_unidades >= 0)
         """)
 
         await conn.execute("""
@@ -2590,26 +2608,50 @@ async def add_to_inventory(user_id, item_id, cantidad=1):
         }
 
     async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            INSERT INTO inventario (user_id, item_id, cantidad)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (user_id, item_id)
-            DO UPDATE SET cantidad = inventario.cantidad + EXCLUDED.cantidad
-            WHERE inventario.cantidad + EXCLUDED.cantidad <= $4
-            RETURNING cantidad
-            """,
-            user_id,
-            item_id,
-            cantidad,
-            INVENTORY_ITEM_MAX_QUANTITY,
-        )
-        if row is None:
-            return {
-                "ok": False,
-                "reason": "inventory_cap",
-                "limit": INVENTORY_ITEM_MAX_QUANTITY,
-            }
+        async with conn.transaction():
+            item = await conn.fetchrow(
+                "SELECT caduca_dias FROM items WHERE id=$1",
+                item_id,
+            )
+            row = await conn.fetchrow(
+                """
+                INSERT INTO inventario (user_id, item_id, cantidad)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (user_id, item_id)
+                DO UPDATE SET cantidad = inventario.cantidad + EXCLUDED.cantidad
+                WHERE inventario.cantidad + EXCLUDED.cantidad <= $4
+                RETURNING cantidad
+                """,
+                user_id,
+                item_id,
+                cantidad,
+                INVENTORY_ITEM_MAX_QUANTITY,
+            )
+            if row is None:
+                return {
+                    "ok": False,
+                    "reason": "inventory_cap",
+                    "limit": INVENTORY_ITEM_MAX_QUANTITY,
+                }
+
+            caduca_dias = int(item["caduca_dias"] or 0) if item else 0
+            if caduca_dias > 0:
+                ahora = time.time()
+                # Los artículos entregados por staff no salieron del stock de
+                # la tienda, por eso no deben reabastecerlo al vencer.
+                await conn.execute(
+                    """
+                    INSERT INTO inventario_vencimientos (
+                        user_id, item_id, cantidad, stock_unidades,
+                        expira_en, creado_en
+                    ) VALUES ($1, $2, $3, 0, $4, $5)
+                    """,
+                    user_id,
+                    item_id,
+                    cantidad,
+                    ahora + caduca_dias * 86400,
+                    ahora,
+                )
     cache.invalidate_inventory_cache(user_id)
     return {"ok": True, "quantity": row["cantidad"]}
 
@@ -2773,28 +2815,47 @@ async def purchase_item(user_id, item_id, unidades=1, use_bank=False):
         }
 
 async def get_inventory_from_db(user_id):
+    ahora = time.time()
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
             SELECT i.id, i.nombre, i.icono, i.utilizable, i.mensaje_uso,
                    i.rol_id, i.duracion, i.limite_uso, i.cd_boost,
                    i.log_uso_channel_id, i.caduca_dias,
-                   inv.cantidad,
-                   MIN(iv.expira_en) AS expira_en
+                   GREATEST(
+                       inv.cantidad - COALESCE(
+                           SUM(iv.cantidad) FILTER (WHERE iv.expira_en <= $2),
+                           0
+                       ),
+                       0
+                   ) AS cantidad,
+                   MIN(iv.expira_en) FILTER (WHERE iv.expira_en > $2) AS expira_en
             FROM inventario inv
             JOIN items i ON inv.item_id = i.id
             LEFT JOIN inventario_vencimientos iv
                    ON iv.user_id=inv.user_id AND iv.item_id=inv.item_id
             WHERE inv.user_id = $1
             GROUP BY i.id, inv.cantidad
+            HAVING GREATEST(
+                       inv.cantidad - COALESCE(
+                           SUM(iv.cantidad) FILTER (WHERE iv.expira_en <= $2),
+                           0
+                       ),
+                       0
+                   ) > 0
             ORDER BY i.nombre
-        """, user_id)
+        """, user_id, ahora)
     items = [dict(row) for row in rows]
     return sorted(items, key=lambda item: item["nombre"].casefold())
 
 async def get_inventory(user_id):
     cached = cache.get_inventory_cache(user_id)
     if cached is not None:
-        return cached
+        ahora = time.time()
+        if not any(
+            item.get("expira_en") and float(item["expira_en"]) <= ahora
+            for item in cached
+        ):
+            return cached
     items = await get_inventory_from_db(user_id)
     cache.set_inventory_cache(user_id, items)
     return items
@@ -2868,6 +2929,13 @@ async def retirar_items_vencidos(limit: int = 500) -> dict:
                 ahora,
                 limit,
             )
+            # Bloquear primero los items en orden estable evita el ciclo de
+            # bloqueos con purchase_item (items -> inventario).
+            for item_id in sorted({int(lote["item_id"]) for lote in lotes}):
+                await conn.execute(
+                    "SELECT 1 FROM items WHERE id=$1 FOR UPDATE",
+                    item_id,
+                )
             for lote in lotes:
                 inventario = await conn.fetchrow(
                     """
@@ -3084,6 +3152,30 @@ async def consume_inventory_item(
             )
             if not item_config:
                 return {"ok": False, "reason": "item_not_found"}
+
+            if item_config["caduca_dias"] > 0:
+                ahora = time.time()
+                lotes = await conn.fetchrow(
+                    """
+                    SELECT
+                        COALESCE(SUM(cantidad) FILTER (WHERE expira_en <= $3), 0)
+                            AS vencidas,
+                        COALESCE(SUM(cantidad) FILTER (WHERE expira_en > $3), 0)
+                            AS vigentes
+                    FROM inventario_vencimientos
+                    WHERE user_id=$1 AND item_id=$2
+                    """,
+                    user_id,
+                    item_id,
+                    ahora,
+                )
+                vencidas = int(lotes["vencidas"]) if lotes else 0
+                vigentes = int(lotes["vigentes"]) if lotes else 0
+                # Solo se bloquea cuando todas las unidades son de lotes
+                # vencidos; las entregadas por staff no tienen lote y siguen
+                # siendo utilizables.
+                if vencidas and not vigentes and row["cantidad"] <= vencidas:
+                    return {"ok": False, "reason": "expired"}
 
             remaining = row["cantidad"] - 1
             if remaining:
