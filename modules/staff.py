@@ -15,7 +15,7 @@ from core.database import (
     add_item, edit_item, delete_item,
     get_item_by_name, add_to_inventory, get_all_users_net_worth,
     get_all_inventarios, get_stock_inventory_summary, load_items_to_cache,
-    add_stock, remove_inventory_quantity,
+    add_stock, remove_stock, remove_inventory_quantity,
     set_item_log_uso_channel,
     upsert_collect_config_db, delete_collect_config_db, delete_orphan_collect_configs_db,
     set_item_role_restrictions_db, remove_item_role_restriction_db,
@@ -1537,6 +1537,37 @@ class Staff(commands.Cog):
             for i in items
             if current.lower() in i["nombre"].lower()
         ][:25]
+
+    @app_commands.command(name="stock_remove", description="Retira unidades del stock de un item de la tienda")
+    @app_commands.describe(item="Selecciona el item", cantidad="Cantidad de stock a retirar")
+    @is_staff()
+    async def stock_remove(self, interaction: discord.Interaction, item: str, cantidad: int):
+        if cantidad <= 0:
+            return await interaction.response.send_message("❌ La cantidad debe ser mayor a 0.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            found = await get_item_by_name(item)
+            result = await remove_stock(found["id"], cantidad) if found else {"status": "not_found"}
+        except Exception:
+            logger.exception("ERROR stock_remove")
+            return await interaction.edit_original_response(content="❌ No pude actualizar el stock en este momento.")
+
+        nombre = discord.utils.escape_markdown(found["nombre"] if found else item)
+        status = result["status"]
+        if status == "not_found":
+            mensaje = f"❌ Item **{nombre}** no encontrado."
+        elif status == "unlimited":
+            mensaje = f"❌ **{nombre}** tiene stock infinito; no se descontaron unidades."
+        elif status == "insufficient":
+            mensaje = f"❌ Stock insuficiente de **{nombre}**. Disponible: **{result['stock']}**."
+        else:
+            mensaje = (f"✅ Retiraste **{cantidad}** unidades de **{nombre}**. "
+                       f"Stock: `{result['previous_stock']}` → `{result['stock']}`.")
+        await interaction.edit_original_response(content=mensaje)
+
+    @stock_remove.autocomplete("item")
+    async def stock_remove_autocomplete(self, interaction: discord.Interaction, current: str):
+        return await self.stock_add_autocomplete(interaction, current)
 
     @app_commands.command(
         name="stock_list",

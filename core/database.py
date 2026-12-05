@@ -2595,6 +2595,27 @@ async def add_stock(item_id, cantidad):
     return row["previous_stock"], row["stock"]
 
 
+async def remove_stock(item_id: int, cantidad: int) -> dict:
+    if cantidad <= 0:
+        return {"status": "invalid_quantity"}
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            stock = await conn.fetchval("SELECT stock FROM items WHERE id=$1 FOR UPDATE", item_id)
+            if stock is None:
+                return {"status": "not_found"}
+            if stock == -1:
+                return {"status": "unlimited"}
+            if stock < cantidad:
+                return {"status": "insufficient", "stock": stock}
+            new_stock = await conn.fetchval(
+                "UPDATE items SET stock = stock - $2 WHERE id=$1 RETURNING stock",
+                item_id, cantidad,
+            )
+    await load_items_to_cache()
+    return {"status": "updated", "previous_stock": stock, "stock": new_stock}
+
+
 # ── INVENTARIO ─────────────────────────────────────────
 
 async def add_to_inventory(user_id, item_id, cantidad=1):
