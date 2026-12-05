@@ -14,6 +14,23 @@ from modules.staff import Staff
 
 
 class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
+    def test_startup_reports_success_only_when_gifts_are_ready(self):
+        import bot as bot_module
+
+        client = SimpleNamespace(get_cog=MagicMock(return_value=object()))
+        with patch.object(bot_module, "TEST_MODE", False):
+            with self.assertLogs(bot_module.logger, level="INFO") as logs:
+                bot_module.verify_christmas_cog(
+                    client, {"dar_regalos", "remover_regalos"}, cache_loaded=True, report_active=True,
+                )
+            self.assertIn("[NAVIDAD:OK]", logs.output[0])
+            self.assertIn("Funciones de jugador aún no habilitadas", logs.output[0])
+            with self.assertLogs(bot_module.logger, level="WARNING") as logs:
+                bot_module.verify_christmas_cog(
+                    client, {"dar_regalos"}, cache_loaded=False, report_active=False,
+                )
+            self.assertIn("/remover_regalos, caché de saldos, tarea de reporte diario", logs.output[0])
+
     async def test_db_adds_atomically_and_only_removes_available_gifts(self):
         pool = MagicMock()
         conn = MagicMock()

@@ -200,6 +200,7 @@ wager_recovery_task = None
 inactive_purge_task = None
 log_cleanup_task = None
 christmas_report_task = None
+christmas_gift_cache_loaded = False
 game_reminder_task = None
 cache_flush_task = None
 slash_sync_done = False
@@ -645,7 +646,7 @@ _REQUIRED_PLAYER_COMMANDS = {
 }
 
 
-async def sync_slash_commands(client: commands.Bot) -> None:
+async def sync_slash_commands(client: commands.Bot) -> set[str]:
     """Publica primero los comandos del servidor; luego limpia globales heredados."""
     guild_id = int(GUILD_ID)
     if client.get_guild(guild_id) is None:
@@ -698,6 +699,27 @@ async def sync_slash_commands(client: commands.Bot) -> None:
         "Comandos de PurpleJack activos solo en servidor %s.",
         len(old_global), guild_id,
     )
+    return published_names
+
+
+def verify_christmas_cog(client, published_names, *, cache_loaded: bool, report_active: bool) -> None:
+    missing = []
+    if client.get_cog("Staff") is None:
+        missing.append("cog Staff")
+    missing.extend(f"/{name}" for name in sorted({"dar_regalos", "remover_regalos"} - published_names))
+    if not cache_loaded:
+        missing.append("caché de saldos")
+    if not report_active and not TEST_MODE:
+        missing.append("tarea de reporte diario")
+    if missing:
+        logger.warning("[NAVIDAD:VERIFY] Verificación incompleta: %s.", ", ".join(missing))
+        return
+    logger.info(
+        "[NAVIDAD:OK] Gestión de regalos verificada: cog Staff activo; "
+        "/dar_regalos y /remover_regalos publicados; saldos cargados en RAM; reporte %s. "
+        "Funciones de jugador aún no habilitadas.",
+        "programado a las 22:00 BRT" if report_active else "desactivado en modo prueba",
+    )
 
 
 @bot.event
@@ -712,9 +734,10 @@ async def on_ready():
     )
     logger.info(f"Servidores activos: {len(bot.guilds)}")
 
+    published_names = None
     if not slash_sync_done:
         try:
-            await sync_slash_commands(bot)
+            published_names = await sync_slash_commands(bot)
             slash_sync_done = True
         except Exception:
             logger.exception(
@@ -760,6 +783,11 @@ async def on_ready():
         christmas_report_task = asyncio.create_task(
             christmas_gift_report_worker(bot), name="reporte-regalos-navidad-worker",
         )
+    if published_names is not None:
+        verify_christmas_cog(
+            bot, published_names, cache_loaded=christmas_gift_cache_loaded,
+            report_active=christmas_report_task is not None and not christmas_report_task.done(),
+        )
     logger.info("\n⫷ 𝙋𝙐𝙍𝙋𝙇𝙀𝙅𝘼𝘾𝙆 𝙀𝙉 𝙇𝙄𝙉𝙀𝘼 ⫸\n")
 
 def _register_shutdown_signal(loop: asyncio.AbstractEventLoop) -> bool:
@@ -779,11 +807,13 @@ def _register_shutdown_signal(loop: asyncio.AbstractEventLoop) -> bool:
 
 def run_bot():
     async def main():
+        global christmas_gift_cache_loaded
         loop = asyncio.get_running_loop()
         _register_shutdown_signal(loop)
 
         await _startup_step("PostgreSQL y esquema", init_db())
         gift_balances = await _startup_step("Caché de regalos", load_christmas_gift_balances())
+        christmas_gift_cache_loaded = True
         logger.info("Saldos de regalos en RAM: %s usuario(s).", gift_balances)
         await _startup_step("Tablas Bichos World", init_bichos_tables())
         bichos_catalogo = await _startup_step("Catálogo de Bichos", get_bichos_catalog())
