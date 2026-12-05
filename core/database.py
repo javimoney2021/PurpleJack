@@ -1,5 +1,6 @@
 # Deployment refresh: 2026-08-17
 import asyncio
+from datetime import date, datetime
 from contextlib import AsyncExitStack
 import logging
 import time
@@ -8,6 +9,7 @@ import asyncpg
 from settings import DATABASE_URL
 from core import cache
 from core.config import (
+    BRT,
     FAILED_ITEM_LOG_RETENTION_SECONDS,
     GOLPEAR_CHANNEL_ID,
     GOLPEAR_MAX_TIME,
@@ -771,6 +773,78 @@ def _invalidate_empleos_cache(user_id=None) -> None:
         _EMPLEOS_CACHE.pop(user_id, None)
 
 
+async def load_christmas_gift_balances() -> int:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT user_id, gifts FROM christmas_gift_balances WHERE gifts > 0")
+    cache.restore_christmas_gift_balances(rows)
+    return len(rows)
+
+
+async def adjust_christmas_gifts(user_id: int, delta: int) -> int | None:
+    """Devuelve el saldo nuevo, o None si no hay regalos suficientes."""
+    if not delta:
+        raise ValueError("La cantidad debe ser distinta de cero")
+    async with _get_economy_lock(user_id):
+        async with pool.acquire() as conn:
+            if delta > 0:
+                async with conn.transaction():
+                    balance = await conn.fetchval("""
+                        INSERT INTO christmas_gift_balances (user_id, gifts)
+                        VALUES ($1, $2)
+                        ON CONFLICT (user_id) DO UPDATE
+                        SET gifts = christmas_gift_balances.gifts + EXCLUDED.gifts
+                        RETURNING gifts
+                    """, user_id, delta)
+                    await record_christmas_gifts_received(conn, user_id, delta)
+            else:
+                balance = await conn.fetchval("""
+                    UPDATE christmas_gift_balances SET gifts = gifts - $2
+                    WHERE user_id = $1 AND gifts >= $2
+                    RETURNING gifts
+                """, user_id, -delta)
+            if balance is not None:
+                cache.set_christmas_gift_balance(user_id, balance)
+        return balance
+
+
+async def record_christmas_gifts_received(conn, user_id: int, quantity: int,
+                                        received_at: datetime | None = None) -> None:
+    """Registra ingresos dentro del horario; llamar en la transacción del abono."""
+    local = received_at.astimezone(BRT) if received_at is not None else datetime.now(BRT)
+    if quantity <= 0 or not 8 <= local.hour < 22:
+        return
+    await conn.execute("""
+        INSERT INTO christmas_gift_daily (day, user_id, received)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (day, user_id) DO UPDATE
+        SET received = christmas_gift_daily.received + EXCLUDED.received
+    """, local.date(), user_id, quantity)
+
+
+async def claim_christmas_gift_report(day: date):
+    """Reserva la publicación una sola vez y devuelve todos los primeros puestos."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            claimed = await conn.fetchval("""
+                INSERT INTO christmas_gift_reports (day) VALUES ($1)
+                ON CONFLICT (day) DO NOTHING RETURNING day
+            """, day)
+            if claimed is None:
+                return []
+            return await conn.fetch("""
+                SELECT user_id, received FROM christmas_gift_daily
+                WHERE day=$1 AND received = (
+                    SELECT MAX(received) FROM christmas_gift_daily WHERE day=$1
+                )
+                ORDER BY user_id ASC
+            """, day)
+
+
+async def release_christmas_gift_report(day: date) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM christmas_gift_reports WHERE day=$1", day)
+
+
 async def init_db():
     global pool
     pool = await asyncpg.create_pool(DATABASE_URL)
@@ -786,6 +860,22 @@ async def init_db():
         """)
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS cooldown_work DOUBLE PRECISION DEFAULT 0")
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS cooldown_crime DOUBLE PRECISION DEFAULT 0")
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS christmas_gift_balances (
+                user_id BIGINT PRIMARY KEY,
+                gifts BIGINT NOT NULL DEFAULT 0 CHECK (gifts >= 0)
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS christmas_gift_daily (
+                day DATE NOT NULL,
+                user_id BIGINT NOT NULL,
+                received BIGINT NOT NULL CHECK (received > 0),
+                PRIMARY KEY (day, user_id)
+            );
+            CREATE INDEX IF NOT EXISTS christmas_gift_daily_user_idx ON christmas_gift_daily (user_id);
+            CREATE TABLE IF NOT EXISTS christmas_gift_reports (day DATE PRIMARY KEY);
+        """)
 
         await conn.execute("""
         CREATE TABLE IF NOT EXISTS items (
@@ -1392,6 +1482,8 @@ async def purge_user_data(user_id: int, inactive_before: float | None = None):
                 await conn.execute("DELETE FROM item_use_log_outbox WHERE user_id=$1", user_id)
                 await conn.execute("DELETE FROM item_uso_diario WHERE user_id=$1", user_id)
                 await conn.execute("DELETE FROM bichos_players WHERE user_id=$1", user_id)
+                await conn.execute("DELETE FROM christmas_gift_balances WHERE user_id=$1", user_id)
+                await conn.execute("DELETE FROM christmas_gift_daily WHERE user_id=$1", user_id)
                 inventory_rows = await conn.fetch(
                     "SELECT item_id, cantidad FROM inventario WHERE user_id=$1 FOR UPDATE",
                     user_id,

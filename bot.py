@@ -54,7 +54,7 @@ from core.database import (
     init_db, init_bichos_tables,
     get_bichos_catalog, get_bichos_item_catalog,
     load_items_to_cache, load_cargos_to_cache,
-    load_balance_index, load_member_names, remember_member_name,
+    load_balance_index, load_member_names, remember_member_name, load_christmas_gift_balances,
     load_collect_config_to_cache, claim_expired_cargos,
     get_cargo_temporal_by_id, mark_cargo_removal_failed,
     release_cargo_claim, delete_cargo_temporal_by_id,
@@ -68,6 +68,7 @@ from core.database import (
     delete_expired_failed_item_use_logs,
 )
 from core import cache
+from core.christmas_reports import christmas_gift_report_worker
 from core.game_reminders import init_game_reminders, game_reminder_worker
 from core.config import (
     AYUDA_CHANNEL_ID, LOG_CHANNEL_ID, STAFF_ROLE_ID, PUNISHMENT_ROLE_ID,
@@ -198,6 +199,7 @@ cargos_task = None
 wager_recovery_task = None
 inactive_purge_task = None
 log_cleanup_task = None
+christmas_report_task = None
 game_reminder_task = None
 cache_flush_task = None
 slash_sync_done = False
@@ -702,7 +704,7 @@ async def sync_slash_commands(client: commands.Bot) -> None:
 async def on_ready():
     global cargos_task, wager_recovery_task
     global inactive_purge_task, log_cleanup_task, game_reminder_task, slash_sync_done
-    global cache_flush_task
+    global cache_flush_task, christmas_report_task
     logger.info(f"Bot conectado como {bot.user}")
     logger.info(
         "Caché iniciada | Flush cada %s segundos",
@@ -754,6 +756,10 @@ async def on_ready():
         game_reminder_task = asyncio.create_task(
             game_reminder_worker(bot), name="recordatorios-juegos-worker",
         )
+    if not TEST_MODE and (christmas_report_task is None or christmas_report_task.done()):
+        christmas_report_task = asyncio.create_task(
+            christmas_gift_report_worker(bot), name="reporte-regalos-navidad-worker",
+        )
     logger.info("\n⫷ 𝙋𝙐𝙍𝙋𝙇𝙀𝙅𝘼𝘾𝙆 𝙀𝙉 𝙇𝙄𝙉𝙀𝘼 ⫸\n")
 
 def _register_shutdown_signal(loop: asyncio.AbstractEventLoop) -> bool:
@@ -777,6 +783,8 @@ def run_bot():
         _register_shutdown_signal(loop)
 
         await _startup_step("PostgreSQL y esquema", init_db())
+        gift_balances = await _startup_step("Caché de regalos", load_christmas_gift_balances())
+        logger.info("Saldos de regalos en RAM: %s usuario(s).", gift_balances)
         await _startup_step("Tablas Bichos World", init_bichos_tables())
         bichos_catalogo = await _startup_step("Catálogo de Bichos", get_bichos_catalog())
         logger.info(

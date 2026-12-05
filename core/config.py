@@ -1,3 +1,7 @@
+from datetime import timedelta, timezone
+
+BRT = timezone(timedelta(hours=-3), "BRT")
+
 COIN = "<:PurpleCoin:1501855737842892941>"
 CD_BOOST_DURATION_SECONDS = 180 * 60
 CD_BOOST_MULTIPLIER = 0.5

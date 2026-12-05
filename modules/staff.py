@@ -15,7 +15,7 @@ from core.database import (
     add_item, edit_item, delete_item,
     get_item_by_name, add_to_inventory, get_all_users_net_worth,
     get_all_inventarios, get_stock_inventory_summary, load_items_to_cache,
-    add_stock, remove_stock, remove_inventory_quantity,
+    add_stock, remove_stock, remove_inventory_quantity, adjust_christmas_gifts,
     set_item_log_uso_channel,
     upsert_collect_config_db, delete_collect_config_db, delete_orphan_collect_configs_db,
     set_item_role_restrictions_db, remove_item_role_restriction_db,
@@ -1496,6 +1496,46 @@ class Staff(commands.Cog):
             view=EconomiaView(interaction.user.id),
             ephemeral=True
         )
+
+    async def _change_gifts(self, interaction: discord.Interaction, usuario: discord.Member,
+                            cantidad: int, *, remove: bool):
+        if cantidad <= 0:
+            return await interaction.response.send_message(
+                "❌ La cantidad debe ser mayor a 0.", ephemeral=True,
+            )
+        if usuario.bot:
+            return await interaction.response.send_message(
+                "❌ No se puede modificar el saldo de regalos de un bot.", ephemeral=True,
+            )
+        await interaction.response.defer(ephemeral=True)
+        try:
+            saldo = await adjust_christmas_gifts(usuario.id, -cantidad if remove else cantidad)
+        except Exception:
+            logger.exception("No se pudo modificar el saldo de regalos")
+            return await interaction.edit_original_response(content="❌ No pude actualizar los regalos.")
+        if saldo is None:
+            return await interaction.edit_original_response(
+                content=f"❌ {usuario.mention} no tiene suficientes regalos. No se descontó nada.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        accion = "Retiraste" if remove else "Añadiste"
+        destino = "del saldo de" if remove else "al saldo de"
+        await interaction.edit_original_response(
+            content=f"✅ {accion} **{cantidad} 🎁** {destino} {usuario.mention}. Saldo: **{saldo} 🎁**.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @app_commands.command(name="dar_regalos", description="Añade regalos al saldo navideño de un miembro")
+    @app_commands.describe(usuario="Miembro que recibe los regalos", cantidad="Cantidad de regalos a añadir")
+    @is_staff()
+    async def dar_regalos(self, interaction: discord.Interaction, usuario: discord.Member, cantidad: int):
+        await self._change_gifts(interaction, usuario, cantidad, remove=False)
+
+    @app_commands.command(name="remover_regalos", description="Retira regalos del saldo navideño de un miembro")
+    @app_commands.describe(usuario="Miembro al que se retiran los regalos", cantidad="Cantidad de regalos a retirar")
+    @is_staff()
+    async def remover_regalos(self, interaction: discord.Interaction, usuario: discord.Member, cantidad: int):
+        await self._change_gifts(interaction, usuario, cantidad, remove=True)
 
     @app_commands.command(name="stock_add", description="Añade stock a un item de la tienda")
     @app_commands.describe(nombre="Selecciona el item", cantidad="Cantidad de stock a añadir")

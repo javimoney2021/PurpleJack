@@ -162,10 +162,37 @@ def get_all_cache():
     return _cache
 
 
+_christmas_gift_balances: dict[int, int] = {}
+
+
+def restore_christmas_gift_balances(rows) -> None:
+    _christmas_gift_balances.clear()
+    for row in rows:
+        set_christmas_gift_balance(row["user_id"], row["gifts"])
+
+
+def set_christmas_gift_balance(user_id: int, gifts: int) -> None:
+    if gifts > 0:
+        _christmas_gift_balances[user_id] = gifts
+    else:
+        _christmas_gift_balances.pop(user_id, None)
+
+
+def get_christmas_gift_balance(user_id: int) -> int:
+    return _christmas_gift_balances.get(user_id, 0)
+
+
+def get_christmas_gift_top() -> list[tuple[int, int]]:
+    from heapq import nsmallest
+
+    return nsmallest(10, _christmas_gift_balances.items(), key=lambda entry: (-entry[1], entry[0]))
+
+
 def purge_user_cache(user_id: int) -> None:
     """Retira toda referencia personal del usuario conservada en RAM."""
     global _balance_index_version
     _cache.pop(user_id, None)
+    _christmas_gift_balances.pop(user_id, None)
     _member_names.pop(user_id, None)
     if _balance_index.pop(user_id, None) is not None:
         _balance_index_version += 1
