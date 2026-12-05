@@ -4,6 +4,7 @@ import random
 import time
 import asyncio
 
+from core.christmas_rules import gift_notice
 from core.database import (
     get_user,
     get_game_cooldown,
@@ -210,6 +211,7 @@ class Roulette(commands.Cog):
                 )
                 embed_resultado.set_thumbnail(url=ROULETTE_LOSE_THUMBNAIL_URL)
 
+            embed_resultado.description += gift_notice("ruleta", settlement.get("gifts", 0))
             # El cooldown comienza cuando la apuesta ya fue liquidada.
             expira_en = time.time() + ruleta_config["cooldown"]
             await set_game_cooldown(user_id, "ruleta", expira_en)

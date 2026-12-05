@@ -64,8 +64,8 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(kind=kind):
                 panel = SimplePanel(1, kind).to_components()[0]
                 rows = [row["components"] for row in panel["components"] if row["type"] == 1]
-                self.assertEqual([[button["style"] for button in row] for row in rows],
-                                 [[style, style]] * 3)
+                expected = [[style, style]] * 3 + ([[4]] if kind == "consultar" else [])
+                self.assertEqual([[button["style"] for button in row] for row in rows], expected)
 
     async def test_panel_autodelete_closes_menu_without_ending_game(self):
         panel = GamePanel(1, 100, None)
@@ -180,11 +180,11 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         panel = SimplePanel(1, "consultar")
         rows = [child for child in panel.children[0].children
                 if child.__class__.__name__ == "ActionRow"]
-        self.assertEqual(len(rows), 3)
-        self.assertTrue(all(len(row.children) == 2 for row in rows))
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(len(row.children) == 2 for row in rows[:3]))
         self.assertEqual(
             [[button.mode for button in row.children] for row in rows],
-            [["balance", "inventario"], ["cd", "top"], ["time", "info"]],
+            [["balance", "inventario"], ["cd", "top"], ["time", "info"], ["top_regalos"]],
         )
         self.assertIn("Panel de consultas Purplejack", str(panel.to_components()))
 
@@ -401,11 +401,9 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch("modules.economy.get_user", new=AsyncMock(side_effect=[
             {"balance": 10, "bank": 500}, {"balance": 510, "bank": 0},
-        ])), patch("modules.economy.update_bank", new=AsyncMock()) as bank, \
-             patch("modules.economy.update_balance", new=AsyncMock()) as balance:
+        ])), patch("modules.economy.withdraw_bank_to_balance", new=AsyncMock(return_value=True)) as withdraw:
             await modal.on_submit(submit)
-        bank.assert_awaited_once_with(42, -500)
-        balance.assert_awaited_once_with(42, 500, track_event=False)
+        withdraw.assert_awaited_once_with(42, 500)
         submit.response.defer.assert_awaited_once_with(ephemeral=True)
         panel_message.edit.assert_awaited_once()
         click.message.edit.assert_not_awaited()
@@ -469,11 +467,9 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch("modules.economy.get_user", new=AsyncMock(side_effect=[
             {"balance": 10, "bank": 500}, {"balance": 510, "bank": 0},
-        ])), patch("modules.economy.update_bank", new=AsyncMock()) as bank, \
-             patch("modules.economy.update_balance", new=AsyncMock()) as balance:
+        ])), patch("modules.economy.withdraw_bank_to_balance", new=AsyncMock(return_value=True)) as withdraw:
             await modal.on_submit(submit)
-        bank.assert_awaited_once_with(42, -500)
-        balance.assert_awaited_once_with(42, 500, track_event=False)
+        withdraw.assert_awaited_once_with(42, 500)
         self.assertIn("Retiro realizado", submit.followup.send.await_args.args[0])
 
     def test_bot_has_no_callable_text_prefix(self):
@@ -588,7 +584,7 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         from modules.player_commands import PlayerCommands
         self.assertEqual(
             {command.name for command in PlayerCommands.__cog_app_commands__},
-            {"work", "crime", "collect", "tienda", "rob", "carrera", "retar"},
+            {"work", "crime", "collect", "tienda", "rob", "carrera", "retar", "regalar"},
         )
         self.assertEqual(PlayerCommands.rob.parameters, [])
 

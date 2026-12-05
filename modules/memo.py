@@ -4,6 +4,7 @@ import logging
 import random
 import time
 from discord.ext import commands
+from core.christmas_rules import gift_notice
 from core.database import (
     get_user,
     get_command_cooldown,
@@ -194,6 +195,7 @@ class MemoView(discord.ui.View):
                             estado=(
                                 f"🏆 ¡Ganaste! Recibes **+{recompensa_total}** {COIN} en total "
                                 f"({ganancia_neta} de ganancia)."
+                                + gift_notice("memo", settlement.get("gifts", 0))
                             ),
                             thumbnail_url=MEMO_WIN_THUMBNAIL,
                         )
@@ -230,7 +232,8 @@ class MemoView(discord.ui.View):
                     self._build_buttons()
                     self._deshabilitar_todo()
                     embed = self._build_embed(
-                        estado=f"💀 ¡Perdiste! Se descuentan **-{self.monto}** {COIN}",
+                        estado=f"💀 ¡Perdiste! Se descuentan **-{self.monto}** {COIN}"
+                               + gift_notice("memo", settlement.get("gifts", 0)),
                         thumbnail_url=MEMO_LOSS_THUMBNAIL,
                     )
                     self.stop()

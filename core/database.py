@@ -8,6 +8,7 @@ import uuid
 import asyncpg
 from settings import DATABASE_URL
 from core import cache
+from core.christmas_rules import GIFT_FEES, GIFT_GAMES, gift_reward
 from core.config import (
     BRT,
     FAILED_ITEM_LOG_RETENTION_SECONDS,
@@ -788,14 +789,7 @@ async def adjust_christmas_gifts(user_id: int, delta: int) -> int | None:
         async with pool.acquire() as conn:
             if delta > 0:
                 async with conn.transaction():
-                    balance = await conn.fetchval("""
-                        INSERT INTO christmas_gift_balances (user_id, gifts)
-                        VALUES ($1, $2)
-                        ON CONFLICT (user_id) DO UPDATE
-                        SET gifts = christmas_gift_balances.gifts + EXCLUDED.gifts
-                        RETURNING gifts
-                    """, user_id, delta)
-                    await record_christmas_gifts_received(conn, user_id, delta)
+                    balance = await _credit_christmas_gifts(conn, user_id, delta)
             else:
                 balance = await conn.fetchval("""
                     UPDATE christmas_gift_balances SET gifts = gifts - $2
@@ -805,6 +799,111 @@ async def adjust_christmas_gifts(user_id: int, delta: int) -> int | None:
             if balance is not None:
                 cache.set_christmas_gift_balance(user_id, balance)
         return balance
+
+
+async def _credit_christmas_gifts(conn, user_id: int, amount: int) -> int:
+    balance = await conn.fetchval("""
+        INSERT INTO christmas_gift_balances (user_id, gifts) VALUES ($1, $2)
+        ON CONFLICT (user_id) DO UPDATE
+        SET gifts = christmas_gift_balances.gifts + EXCLUDED.gifts RETURNING gifts
+    """, user_id, amount)
+    await record_christmas_gifts_received(conn, user_id, amount)
+    return balance
+
+
+async def _transfer_christmas_gifts(conn, sender_id: int, target_id: int, amount: int):
+    # También ordena los bloqueos en PostgreSQL durante un redeploy con dos instancias.
+    await conn.execute("""
+        INSERT INTO christmas_gift_balances (user_id)
+        SELECT unnest($1::BIGINT[]) ON CONFLICT (user_id) DO NOTHING
+    """, sorted((sender_id, target_id)))
+    await conn.fetch("""
+        SELECT user_id FROM christmas_gift_balances
+        WHERE user_id = ANY($1::BIGINT[]) ORDER BY user_id FOR UPDATE
+    """, sorted((sender_id, target_id)))
+    sender = await conn.fetchval("""
+        UPDATE christmas_gift_balances SET gifts = gifts - $2
+        WHERE user_id=$1 AND gifts >= $2 RETURNING gifts
+    """, sender_id, amount)
+    if sender is None:
+        return None
+    target = await _credit_christmas_gifts(conn, target_id, amount)
+    return sender, target
+
+
+async def send_christmas_gifts(sender_id: int, target_id: int, amount: int,
+                               request_id: str, guild_id: int) -> str:
+    fee = GIFT_FEES.get(amount)
+    if fee is None or sender_id == target_id:
+        return "invalid"
+    await get_user(sender_id)
+    async with AsyncExitStack() as stack:
+        for uid in sorted((sender_id, target_id)):
+            await stack.enter_async_context(_get_economy_lock(uid))
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                bank = await conn.fetchval("SELECT bank FROM users WHERE id=$1 FOR UPDATE", sender_id)
+                if bank is None:
+                    return "bank"
+                day = datetime.now(BRT).date()
+                sent = await conn.fetch("""
+                    SELECT target_id, request_id FROM christmas_gift_sends
+                    WHERE sender_id=$1 AND (day=$2 OR request_id=$3)
+                """, sender_id, day, request_id)
+                if any(row["request_id"] == request_id or row["target_id"] == target_id for row in sent):
+                    return "already_sent"
+                if len(sent) >= 2:
+                    return "daily_limit"
+                if bank < fee:
+                    return "bank"
+                balances = await _transfer_christmas_gifts(conn, sender_id, target_id, amount)
+                if balances is None:
+                    return "gifts"
+                await conn.execute("UPDATE users SET bank=$2 WHERE id=$1", sender_id, bank - fee)
+                await conn.execute("""
+                    INSERT INTO christmas_gift_sends (sender_id, day, target_id, request_id)
+                    VALUES ($1, $2, $3, $4)
+                """, sender_id, day, target_id, request_id)
+                await conn.execute("""
+                    INSERT INTO item_use_log_outbox
+                    (id, user_id, item_id, guild_id, channel_id, content, allow_mentions, created_at)
+                    VALUES ($1,$2,0,$3,$4,$5,TRUE,$6)
+                """, f"christmas-gift:{request_id}", target_id, guild_id, LOG_CHANNEL_ID,
+                    f"Enhorabuena <@{target_id}>, has recibido **{amount} 🎁** por parte de <@{sender_id}>. ¡Feliz Navidad! 🎄",
+                    time.time())
+            cache.get_cached(sender_id)["bank"] = bank - fee
+            cache.set_christmas_gift_balance(sender_id, balances[0])
+            cache.set_christmas_gift_balance(target_id, balances[1])
+    return "ok"
+
+
+async def resolve_christmas_basic_action(user_id: int, game: str, now: int,
+                                         cooldown: float, amount: int, success: bool):
+    """Liquida /work o /crime y sus regalos juntos, validando el cooldown bajo lock."""
+    if game not in {"work", "crime"}:
+        raise ValueError("Acción no válida")
+    await get_user(user_id)
+    cooldown_key = f"cooldown_{game}"
+    async with _get_economy_lock(user_id):
+        user = cache.get_cached(user_id)
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                stored = await conn.fetchrow("SELECT * FROM users WHERE id=$1 FOR UPDATE", user_id)
+                next_use = max(user[cooldown_key], stored[cooldown_key]) + cooldown
+                if now < next_use:
+                    return {"expires_at": next_use}
+                new_balance = stored["balance"] + (amount if success else 0)
+                new_bank = stored["bank"] - (0 if success else amount)
+                await conn.execute("""
+                    UPDATE users SET balance=$2, bank=$3, cooldown_work=$4, cooldown_crime=$5 WHERE id=$1
+                """, user_id, new_balance, new_bank,
+                    now if game == "work" else stored["cooldown_work"],
+                    now if game == "crime" else stored["cooldown_crime"])
+                gifts = gift_reward(game, "win" if success else "loss")
+                balance = await _credit_christmas_gifts(conn, user_id, gifts)
+            cache.set_cache(user_id, {**stored, "balance": new_balance, "bank": new_bank, cooldown_key: now})
+            cache.set_christmas_gift_balance(user_id, balance)
+    return {"gifts": gifts}
 
 
 async def record_christmas_gifts_received(conn, user_id: int, quantity: int,
@@ -875,6 +974,14 @@ async def init_db():
             );
             CREATE INDEX IF NOT EXISTS christmas_gift_daily_user_idx ON christmas_gift_daily (user_id);
             CREATE TABLE IF NOT EXISTS christmas_gift_reports (day DATE PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS christmas_gift_sends (
+                sender_id BIGINT NOT NULL,
+                day DATE NOT NULL,
+                target_id BIGINT NOT NULL,
+                request_id TEXT NOT NULL UNIQUE,
+                PRIMARY KEY (sender_id, day, target_id)
+            );
+            CREATE INDEX IF NOT EXISTS christmas_gift_sends_target_idx ON christmas_gift_sends (target_id);
         """)
 
         await conn.execute("""
@@ -1484,6 +1591,13 @@ async def purge_user_data(user_id: int, inactive_before: float | None = None):
                 await conn.execute("DELETE FROM bichos_players WHERE user_id=$1", user_id)
                 await conn.execute("DELETE FROM christmas_gift_balances WHERE user_id=$1", user_id)
                 await conn.execute("DELETE FROM christmas_gift_daily WHERE user_id=$1", user_id)
+                await conn.execute("""
+                    DELETE FROM item_use_log_outbox WHERE id IN (
+                        SELECT 'christmas-gift:' || request_id FROM christmas_gift_sends
+                        WHERE sender_id=$1 OR target_id=$1
+                    )
+                """, user_id)
+                await conn.execute("DELETE FROM christmas_gift_sends WHERE sender_id=$1 OR target_id=$1", user_id)
                 inventory_rows = await conn.fetch(
                     "SELECT item_id, cantidad FROM inventario WHERE user_id=$1 FOR UPDATE",
                     user_id,
@@ -1602,6 +1716,24 @@ async def update_bank(user_id, amount, track_event=True):
         return aplicado_banco
 
 
+async def withdraw_bank_to_balance(user_id: int, amount: int) -> bool:
+    if amount <= 0:
+        return False
+    await get_user(user_id)
+    async with _get_economy_lock(user_id):
+        user = cache.get_cached(user_id)
+        async with pool.acquire() as conn:
+            bank = await conn.fetchval("""
+                UPDATE users SET bank=bank-$2, balance=$3, cooldown_work=$4, cooldown_crime=$5
+                WHERE id=$1 AND bank >= $2 RETURNING bank
+            """, user_id, amount, user["balance"] + amount, user["cooldown_work"], user["cooldown_crime"])
+        if bank is None:
+            return False
+        user["bank"] = bank
+        cache.update_cached_balance(user_id, amount, track_event=False)
+        return True
+
+
 # ── ESCRITURAS EN RAM (mini-juegos: ruleta, dados) ─────
 
 async def cache_balance(user_id, amount, track_event=True):
@@ -1634,6 +1766,7 @@ async def transfer_balance(
     track_sender_event: bool = True,
     track_recipient_event: bool = True,
     victim_protection_seconds: int = 0,
+    steal_christmas_gifts: bool = False,
 ):
     """Transfiere balance y, opcionalmente, protege al remitente robado."""
     if amount <= 0 or sender_id == recipient_id:
@@ -1656,6 +1789,7 @@ async def transfer_balance(
 
         sender_balance = sender["balance"] - amount
         recipient_balance = recipient["balance"] + amount
+        gift_balances = None
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await conn.fetch(
@@ -1720,6 +1854,8 @@ async def transfer_balance(
                         sender_id,
                         protection_expires_at,
                     )
+                if steal_christmas_gifts:
+                    gift_balances = await _transfer_christmas_gifts(conn, sender_id, recipient_id, 2)
 
         cache.update_cached_balance(
             sender_id,
@@ -1731,10 +1867,14 @@ async def transfer_balance(
             amount,
             track_event=track_recipient_event,
         )
+        if gift_balances is not None:
+            cache.set_christmas_gift_balance(sender_id, gift_balances[0])
+            cache.set_christmas_gift_balance(recipient_id, gift_balances[1])
         return {
             "ok": True,
             "amount": amount,
             "victim_protection_expires_at": protection_expires_at,
+            "gifts": 2 if gift_balances is not None else 0,
         }
 
 
@@ -2300,6 +2440,12 @@ async def finalize_wager(
                     payout,
                     wager_id,
                 )
+                gifts = 0
+                if status != "refunded" and wager.get("game") in GIFT_GAMES:
+                    outcome = "win" if payout > wager["amount"] else "loss" if payout == 0 else "push"
+                    gifts = gift_reward(wager["game"], outcome)
+                    if gifts:
+                        gift_balance = await _credit_christmas_gifts(conn, user_id, gifts)
 
         if payout:
             if source == "balance":
@@ -2308,12 +2454,15 @@ async def finalize_wager(
                 cache.update_cached_bank(user_id, payout, track_event=False)
 
 
+        if gifts:
+            cache.set_christmas_gift_balance(user_id, gift_balance)
         return {
             "ok": True,
             "user_id": user_id,
             "amount": wager["amount"],
             "payout": payout,
             "status": status,
+            "gifts": gifts,
         }
 
 

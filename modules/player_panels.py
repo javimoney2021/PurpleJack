@@ -400,6 +400,17 @@ class SimplePanelButton(discord.ui.Button):
             await interaction.response.send_modal(NameModal(self.mode))
             return
         await interaction.response.defer(ephemeral=True)
+        if self.mode == "top_regalos":
+            from core.cache import get_christmas_gift_top
+
+            lines = [f"**{pos}.** <@{uid}> — **{gifts} 🎁**"
+                     for pos, (uid, gifts) in enumerate(get_christmas_gift_top(), 1)]
+            await interaction.followup.send(
+                embed=discord.Embed(title="🎁 Top Regalos", color=discord.Color.red(),
+                                    description="\n".join(lines) or "Aún no hay regalos en el ranking."),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
         if self.mode == "inventario":
             from core.database import get_inventory
             from modules.shop import InventarioLayout
@@ -514,6 +525,10 @@ class SimplePanel(discord.ui.LayoutView):
                 row = discord.ui.ActionRow()
                 container.add_item(row)
             row.add_item(SimplePanelButton(label, emoji, mode, style=style))
+        if kind == "consultar":
+            row = discord.ui.ActionRow()
+            row.add_item(SimplePanelButton("Top Regalos", "🎁", "top_regalos", style=discord.ButtonStyle.danger))
+            container.add_item(row)
         self.add_item(container)
 
 

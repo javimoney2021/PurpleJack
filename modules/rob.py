@@ -13,6 +13,7 @@ from core.database import (
     set_command_cooldown,
 )
 from core.config import rob_config, COIN, ROB_VICTIM_PROTECTION_SECONDS
+from core.christmas_rules import GRINCH_ROLE_ID
 from core import cache
 from core.cache import get_rob_cooldown, set_rob_cooldown
 from core.cd_boost import resolve_cd_boost, send_cd_boost_notice
@@ -20,6 +21,12 @@ from core.cd_boost import resolve_cd_boost, send_cd_boost_notice
 SABOTEADOR_EXITO_PROB = 0.60
 SABOTEADOR_ROBO_PORCENTAJE = 0.20
 SABOTEADOR_FALLO_PORCENTAJE = 0.15
+
+
+def _gift_rob_notice(is_grinch: bool, transfer: dict) -> str:
+    if not is_grinch:
+        return ""
+    return "\n🎄 Te llevaste **2 🎁**." if transfer.get("gifts") else "\nSin regalos a robar."
 
 
 def _format_rob_cooldown(seconds: int) -> str:
@@ -76,6 +83,7 @@ class Rob(commands.Cog):
 
         author_id = ctx.author.id
         target_id = target.id
+        is_grinch = any(role.id == GRINCH_ROLE_ID for role in ctx.author.roles)
 
         # Verificar cooldown del atacante
         cooldown_ts = get_rob_cooldown(author_id)
@@ -146,6 +154,7 @@ class Rob(commands.Cog):
                     monto_robo,
                     track_sender_event=False,
                     victim_protection_seconds=ROB_VICTIM_PROTECTION_SECONDS,
+                    steal_christmas_gifts=is_grinch,
                 )
                 if not transfer["ok"]:
                     if transfer.get("reason") == "victim_protected":
@@ -157,7 +166,7 @@ class Rob(commands.Cog):
                 response_message = await ctx.message.reply(
                     f"😈 {ctx.author.mention} le has sacado **{monto_robo:,}** {COIN} "
                     f"exitosamente a {target.mention}, superando su protección de Veterano. "
-                    "¡Huye antes de que llegue la policía!",
+                    "¡Huye antes de que llegue la policía!" + _gift_rob_notice(is_grinch, transfer),
                     mention_author=False,
                 )
             else:
@@ -180,6 +189,7 @@ class Rob(commands.Cog):
                     monto_robo,
                     track_sender_event=False,
                     victim_protection_seconds=ROB_VICTIM_PROTECTION_SECONDS,
+                    steal_christmas_gifts=is_grinch,
                 )
                 if not transfer["ok"]:
                     if transfer.get("reason") == "victim_protected":
@@ -191,7 +201,7 @@ class Rob(commands.Cog):
                 response_message = await ctx.message.reply(
                     f"✅ {ctx.author.mention} le has sacado **{monto_robo:,}** {COIN} "
                     f"exitosamente a {target.mention}. "
-                    "¡Huye antes de que llegue la policía!"
+                    "¡Huye antes de que llegue la policía!" + _gift_rob_notice(is_grinch, transfer)
                 )
             else:
                 penalizacion = int(target_user["balance"] * 0.08)

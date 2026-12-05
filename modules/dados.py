@@ -3,6 +3,7 @@ import random
 import time
 import asyncio
 from discord.ext import commands
+from core.christmas_rules import gift_notice
 from core.database import (
     set_game_cooldown,
     reserve_wager,
@@ -172,6 +173,7 @@ class DadosRollView(discord.ui.View):
                     pass
                 return
 
+            resultado_text += gift_notice("dados", settlement.get("gifts", 0))
             cooldown_seconds, cd_boost = await resolve_cd_boost(
                 self.author_id,
                 dados_config["cooldown"],

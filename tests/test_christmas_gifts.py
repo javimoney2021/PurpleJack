@@ -10,10 +10,126 @@ os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
 from core import cache, database
 from core.config import BRT, COORDINADOR_ROLE_ID, STAFF_ROLE_ID, LOG_CHANNEL_ID
 from core.christmas_reports import publish_christmas_gift_report
+from core.christmas_rules import gift_reward
+from modules.player_commands import GiftConfirmation, PlayerCommands
 from modules.staff import Staff
 
 
 class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
+    def test_reward_rules(self):
+        for game in ("ruleta", "dados", "bj", "memo", "crime"):
+            self.assertIn(gift_reward(game, "win"), range(3, 6))
+            self.assertEqual(gift_reward(game, "loss"), 1)
+            self.assertEqual(gift_reward(game, "push"), 0)
+        self.assertEqual(gift_reward("work", "win"), 3)
+        self.assertEqual(gift_reward("work", "loss"), 3)
+
+    async def test_basic_actions_persist_coin_result_and_reward_and_enforce_cooldown(self):
+        for game, success, expected in (("work", True, 3), ("crime", True, 4), ("crime", False, 1)):
+            pool, conn = MagicMock(), MagicMock()
+            pool.acquire.return_value.__aenter__.return_value = conn
+            user = {"bank": 500, "balance": 1000, "cooldown_work": 0, "cooldown_crime": 0}
+            conn.fetchrow = AsyncMock(side_effect=[user, {**user, f"cooldown_{game}": 300}])
+            conn.execute = AsyncMock()
+            with patch.object(database, "pool", pool), patch.object(database, "get_user", new=AsyncMock()), \
+                 patch.object(cache, "get_cached", return_value=user), patch.object(cache, "set_cache") as save, \
+                 patch.object(cache, "_christmas_gift_balances", {}), \
+                 patch.object(database, "_credit_christmas_gifts", new=AsyncMock(return_value=expected)) as credit, \
+                 patch("core.christmas_rules.random.randint", return_value=4):
+                self.assertEqual(await database.resolve_christmas_basic_action(42, game, 300, 60, 20, success),
+                                 {"gifts": expected})
+                self.assertEqual(await database.resolve_christmas_basic_action(42, game, 301, 60, 20, success),
+                                 {"expires_at": 360})
+                credit.assert_awaited_once_with(conn, 42, expected)
+                conn.execute.assert_awaited_once()
+                self.assertEqual(save.call_args.args[1]["bank"], 500 if success else 480)
+                self.assertEqual(save.call_args.args[1]["balance"], 1020 if success else 1000)
+                self.assertEqual(cache.get_christmas_gift_balance(42), expected)
+
+    async def test_wager_finalization_only_awards_once_and_never_on_refund_or_push(self):
+        for game, payout, status, pending, expected in (
+            ("ruleta", 200, "settled", True, 4), ("dados", 0, "lost", True, 1),
+            ("memo", 300, "settled", True, 4), ("bj", 0, "settled", True, 1),
+            ("bj", 100, "settled", True, 0), ("dados", 100, "refunded", True, 0),
+            ("ruleta", 200, "settled", False, 0), ("carrera", 200, "settled", True, 0),
+        ):
+            with self.subTest(game=game, status=status, payout=payout, pending=pending):
+                pool, conn = MagicMock(), MagicMock()
+                pool.acquire.return_value.__aenter__.return_value = conn
+                conn.fetchrow = AsyncMock(side_effect=[{"user_id": 42}, {
+                    "game": game, "amount": 100, "source": "balance",
+                    "status": "pending" if pending else "settled",
+                }])
+                conn.execute = AsyncMock()
+                user = {"balance": 1000, "bank": 0, "cooldown_work": 0, "cooldown_crime": 0}
+                with patch.object(database, "pool", pool), patch.object(database, "get_user", new=AsyncMock()), \
+                     patch.object(cache, "get_cached", return_value=user), \
+                     patch.object(cache, "update_cached_balance"), \
+                     patch.object(cache, "_christmas_gift_balances", {}), \
+                     patch.object(database, "_credit_christmas_gifts", new=AsyncMock(return_value=expected)) as credit, \
+                     patch("core.christmas_rules.random.randint", return_value=4):
+                    result = await database.finalize_wager("wager", payout=payout, status=status)
+                    self.assertEqual(result["ok"], pending)
+                    self.assertEqual(result.get("gifts", 0), expected)
+                    self.assertEqual(cache.get_christmas_gift_balance(42), expected)
+                    if expected:
+                        credit.assert_awaited_once_with(conn, 42, expected)
+                    else:
+                        credit.assert_not_awaited()
+
+    async def test_gift_send_persists_fee_limits_and_outbox_before_updating_ram(self):
+        for prior, bank, balances, expected in (
+            ([], 30_000, (0, 8), "ok"),
+            ([{"target_id": 2, "request_id": "old"}], 100_000, (0, 8), "already_sent"),
+            ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4)], 100_000, (0, 8), "daily_limit"),
+            ([], 29_999, (0, 8), "bank"),
+            ([], 30_000, None, "gifts"),
+        ):
+            with self.subTest(expected=expected):
+                pool, conn = MagicMock(), MagicMock()
+                pool.acquire.return_value.__aenter__.return_value = conn
+                conn.fetchval = AsyncMock(return_value=bank)
+                conn.fetch = AsyncMock(return_value=prior)
+                conn.execute = AsyncMock()
+                sender = {"bank": bank}
+                with patch.object(database, "pool", pool), patch.object(database, "get_user", new=AsyncMock()), \
+                     patch.object(cache, "get_cached", return_value=sender), \
+                     patch.object(cache, "_christmas_gift_balances", {1: 5, 2: 3}), \
+                     patch.object(database, "_transfer_christmas_gifts", new=AsyncMock(return_value=balances)) as transfer:
+                    self.assertEqual(await database.send_christmas_gifts(1, 2, 5, "req", 99), expected)
+                    if expected == "ok":
+                        transfer.assert_awaited_once_with(conn, 1, 2, 5)
+                        self.assertEqual(sender["bank"], 0)
+                        self.assertEqual(cache.get_christmas_gift_balance(2), 8)
+                        self.assertIn("item_use_log_outbox", conn.execute.await_args.args[0])
+                        self.assertIn("<@2>", conn.execute.await_args.args[-2])
+                    else:
+                        conn.execute.assert_not_awaited()
+                        self.assertEqual(sender["bank"], bank)
+                        self.assertEqual(cache.get_christmas_gift_balance(2), 3)
+
+    async def test_regalar_uses_private_confirmation_and_fixed_options(self):
+        interaction = SimpleNamespace(id=123, user=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(send_message=AsyncMock()))
+        member = SimpleNamespace(id=2, bot=False, mention="<@2>")
+        await PlayerCommands.regalar.callback(PlayerCommands(None), interaction, member, 10)
+        sent = interaction.response.send_message.await_args
+        self.assertIn("60.000", sent.args[0])
+        self.assertTrue(sent.kwargs["ephemeral"])
+        view = sent.kwargs["view"]
+        self.assertIsInstance(view, GiftConfirmation)
+        self.assertEqual([child.style.value for child in view.children], [3, 4])
+        choice = next(p for p in PlayerCommands.regalar.parameters if p.name == "cantidad")
+        self.assertEqual([value.value for value in choice.choices], [5, 10])
+        click = SimpleNamespace(guild_id=99, response=SimpleNamespace(defer=AsyncMock()),
+                                edit_original_response=AsyncMock())
+        with patch("modules.player_commands.send_christmas_gifts", new=AsyncMock(return_value="already_sent")) as send:
+            await view.confirm.callback(click)
+            await view.confirm.callback(click)
+        send.assert_awaited_once_with(1, 2, 10, "123", 99)
+        self.assertEqual(click.edit_original_response.await_args.kwargs["content"],
+                         "Ya enviaste regalos a este usuario hoy")
+
     def test_startup_reports_success_only_when_gifts_are_ready(self):
         import bot as bot_module
 
@@ -21,13 +137,13 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot_module, "TEST_MODE", False):
             with self.assertLogs(bot_module.logger, level="INFO") as logs:
                 bot_module.verify_christmas_cog(
-                    client, {"dar_regalos", "remover_regalos"}, cache_loaded=True, report_active=True,
+                    client, {"dar_regalos", "remover_regalos", "regalar"}, cache_loaded=True, report_active=True,
                 )
             self.assertIn("[NAVIDAD:OK]", logs.output[0])
-            self.assertIn("Funciones de jugador aún no habilitadas", logs.output[0])
+            self.assertIn("/regalar publicado", logs.output[0])
             with self.assertLogs(bot_module.logger, level="WARNING") as logs:
                 bot_module.verify_christmas_cog(
-                    client, {"dar_regalos"}, cache_loaded=False, report_active=False,
+                    client, {"dar_regalos", "regalar"}, cache_loaded=False, report_active=False,
                 )
             self.assertIn("/remover_regalos, caché de saldos, tarea de reporte diario", logs.output[0])
 

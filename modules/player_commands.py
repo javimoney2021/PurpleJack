@@ -9,6 +9,9 @@ from discord import app_commands
 from discord.ext import commands
 
 from core import cache
+from core.christmas_rules import GIFT_FEES
+from core.config import COIN
+from core.database import send_christmas_gifts
 from core.rankings import get_balance_ranking
 from modules.player_panels import PanelContext
 
@@ -113,6 +116,60 @@ class RobTargetView(discord.ui.View):
                 pass
 
 
+class GiftConfirmation(discord.ui.View):
+    def __init__(self, sender_id: int, target_id: int, amount: int, request_id: str):
+        super().__init__(timeout=60)
+        self.sender_id = sender_id
+        self.target_id = target_id
+        self.amount = amount
+        self.request_id = request_id
+        self.used = False
+        self.lock = asyncio.Lock()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.sender_id:
+            await interaction.response.send_message("Esta confirmación no te pertenece.", ephemeral=True)
+            return False
+        from bot import check_player_access
+        return await check_player_access(interaction)
+
+    @discord.ui.button(label="Confirmar", style=discord.ButtonStyle.success)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        async with self.lock:
+            if self.used:
+                return
+            self.used = True
+            try:
+                status = await send_christmas_gifts(self.sender_id, self.target_id, self.amount,
+                                                   self.request_id, interaction.guild_id)
+            except Exception:
+                logger.exception("No se pudo completar /regalar")
+                status = "error"
+            self.stop()
+            messages = {
+                "ok": f"✅ Enviaste **{self.amount} 🎁** a <@{self.target_id}>. ¡Feliz Navidad! 🎄",
+                "already_sent": "Ya enviaste regalos a este usuario hoy",
+                "daily_limit": "Ya enviaste regalos a dos miembros distintos hoy.",
+                "bank": "No tienes suficientes PurpleCoins en el banco.",
+                "gifts": "No tienes suficientes regalos para este envío.",
+            }
+            await interaction.edit_original_response(
+                content=messages.get(status, "No pude confirmar el envío. Si tienes dudas, revisa tu saldo."),
+                view=None, allowed_mentions=discord.AllowedMentions.none(),
+            )
+
+    @discord.ui.button(label="Cancelar", style=discord.ButtonStyle.danger)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        async with self.lock:
+            if self.used:
+                return
+            self.used = True
+            self.stop()
+            await interaction.edit_original_response(content="Envío cancelado.", view=None)
+
+
 class PlayerCommands(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -147,6 +204,22 @@ class PlayerCommands(commands.Cog):
     @app_commands.command(name="crime", description="Intenta un crimen económico")
     async def crime(self, interaction: discord.Interaction):
         await self._execute(interaction, "BasicGames", "crime")
+
+    @app_commands.command(name="regalar", description="Envía regalos de Navidad a un amigo")
+    @app_commands.describe(usuario="Miembro que recibirá los regalos", cantidad="Cantidad de regalos a enviar")
+    @app_commands.choices(cantidad=[app_commands.Choice(name=f"{amount} 🎁", value=amount) for amount in GIFT_FEES])
+    async def regalar(self, interaction: discord.Interaction, usuario: discord.Member, cantidad: int):
+        if usuario.bot or usuario.id == interaction.user.id:
+            return await interaction.response.send_message("Solo puedes regalar a otro miembro que no sea bot.", ephemeral=True)
+        if cantidad not in GIFT_FEES:
+            return await interaction.response.send_message("Elige 5 o 10 regalos.", ephemeral=True)
+        fee = f"{GIFT_FEES[cantidad]:,}".replace(",", ".")
+        await interaction.response.send_message(
+            f"Enviarás **{cantidad} 🎁** de tu saldo a {usuario.mention}. "
+            f"Esta operación cuesta **{fee}** {COIN} y se descontará de tu banco. ¿Estás seguro?",
+            view=GiftConfirmation(interaction.user.id, usuario.id, cantidad, str(interaction.id)),
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     @app_commands.command(name="collect", description="Reclama las ganancias de tus roles")
     async def collect(self, interaction: discord.Interaction):

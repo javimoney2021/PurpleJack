@@ -178,7 +178,7 @@ class PurpleJackCommandTree(app_commands.CommandTree):
                 return False
         if command_name in {
             "jugar", "trabajar", "consultar", "work", "crime", "collect",
-            "tienda", "rob", "carrera", "retar", "bichos",
+            "tienda", "rob", "carrera", "retar", "bichos", "regalar",
         }:
             return await check_player_access(interaction)
         if command_name in {"ayuda_nave", "eliminar_mis_datos"}:
@@ -706,7 +706,7 @@ def verify_christmas_cog(client, published_names, *, cache_loaded: bool, report_
     missing = []
     if client.get_cog("Staff") is None:
         missing.append("cog Staff")
-    missing.extend(f"/{name}" for name in sorted({"dar_regalos", "remover_regalos"} - published_names))
+    missing.extend(f"/{name}" for name in sorted({"dar_regalos", "remover_regalos", "regalar"} - published_names))
     if not cache_loaded:
         missing.append("caché de saldos")
     if not report_active and not TEST_MODE:
@@ -716,8 +716,7 @@ def verify_christmas_cog(client, published_names, *, cache_loaded: bool, report_
         return
     logger.info(
         "[NAVIDAD:OK] Gestión de regalos verificada: cog Staff activo; "
-        "/dar_regalos y /remover_regalos publicados; saldos cargados en RAM; reporte %s. "
-        "Funciones de jugador aún no habilitadas.",
+        "/dar_regalos, /remover_regalos y /regalar publicados; saldos cargados en RAM; reporte %s.",
         "programado a las 22:00 BRT" if report_active else "desactivado en modo prueba",
     )
 

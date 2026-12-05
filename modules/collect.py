@@ -4,7 +4,7 @@ import logging
 import time
 from core.database import (
     get_user,
-    flush_user_to_db,
+    update_bank,
     load_collect_cooldowns_for_user,
     save_collect_cooldowns,
 )
@@ -72,12 +72,8 @@ class Collect(commands.Cog):
             excedente_balance = 0
             if cobros and total_ganado > 0:
                 await get_user(user_id)
-                # Calcular distribución ANTES de aplicar para el mensaje
-                banco_actual      = cache.get_cached(user_id)["bank"]
-                espacio_disponible = max(0, MAX_BANK - banco_actual)
-                aplicado_banco    = min(total_ganado, espacio_disponible)
+                aplicado_banco    = await update_bank(user_id, total_ganado, track_event=False)
                 excedente_balance = total_ganado - aplicado_banco
-                cache.update_cached_bank(user_id, total_ganado, track_event=False)
 
             # Construir y enviar embed de inmediato
             nick = ctx.author.nick or ctx.author.display_name
@@ -115,7 +111,6 @@ class Collect(commands.Cog):
             # Blindado contra reinicios inmediatos post-collect.
             if cobros and total_ganado > 0:
                 try:
-                    await flush_user_to_db(user_id)
                     await save_collect_cooldowns(user_id, cobros)
                 except Exception as e:
                     logger.warning(f"collect persist error [{user_id}]: {e}")

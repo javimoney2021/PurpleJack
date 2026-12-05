@@ -12,12 +12,15 @@ from modules.rob import Rob
 
 
 class RobMessageTests(unittest.IsolatedAsyncioTestCase):
-    async def _run_rob(self, *, success: bool, saboteador: bool):
+    async def _run_rob(self, *, success: bool, saboteador: bool, grinch=False, gifts=0):
         author = SimpleNamespace(
             id=1,
             mention="<@1>",
             roles=[SimpleNamespace(id=77)] if saboteador else [],
         )
+        if grinch:
+            from core.christmas_rules import GRINCH_ROLE_ID
+            author.roles.append(SimpleNamespace(id=GRINCH_ROLE_ID))
         target = MagicMock(spec=discord.Member)
         target.id = 2
         target.mention = "<@2>"
@@ -38,12 +41,24 @@ class RobMessageTests(unittest.IsolatedAsyncioTestCase):
              patch("modules.rob.cache.get_veterano_config", return_value=veterano_config), \
              patch("modules.rob.cache.get_saboteador_role_ids", return_value={77}), \
              patch("modules.rob.random.random", return_value=0.0 if success else 0.99), \
-             patch("modules.rob.transfer_balance", new=AsyncMock(return_value={"ok": True})) as transfer, \
+             patch("modules.rob.transfer_balance", new=AsyncMock(return_value={"ok": True, "gifts": gifts})) as transfer, \
              patch("modules.rob.update_balance", new=AsyncMock()) as penalize, \
              patch.object(Rob, "_set_rob_cooldown", new=AsyncMock(return_value=None)), \
              patch("modules.rob.send_cd_boost_notice", new=AsyncMock()):
             await Rob(None).rob(ctx, target)
         return ctx.message.reply.await_args.args[0], transfer, penalize
+
+    async def test_grinch_only_steals_gifts_on_success(self):
+        for success, gifts, notice in ((True, 2, "Te llevaste **2 🎁**"),
+                                       (True, 0, "Sin regalos a robar."),
+                                       (False, 0, None)):
+            message, transfer, _ = await self._run_rob(success=success, saboteador=False, grinch=True, gifts=gifts)
+            if success:
+                self.assertTrue(transfer.await_args.kwargs["steal_christmas_gifts"])
+                self.assertIn(notice, message)
+            else:
+                transfer.assert_not_awaited()
+                self.assertNotIn("🎁", message)
 
     async def test_normal_success_names_robber_target_and_amount(self):
         message, transfer, penalize = await self._run_rob(success=True, saboteador=False)
