@@ -387,8 +387,9 @@ class RouletteOptions(discord.ui.View):
 
 
 class SimplePanelButton(discord.ui.Button):
-    def __init__(self, label: str, emoji: str, mode: str):
-        super().__init__(label=label, emoji=emoji, style=discord.ButtonStyle.secondary)
+    def __init__(self, label: str, emoji: str, mode: str, *,
+                 style: discord.ButtonStyle = discord.ButtonStyle.secondary):
+        super().__init__(label=label, emoji=emoji, style=style)
         self.mode = mode
 
     async def callback(self, interaction: discord.Interaction):
@@ -506,12 +507,13 @@ class SimplePanel(discord.ui.LayoutView):
                        ("Top", "🏆", "top"),
                        ("Time", "🕒", "time"),
                        ("Info", "🔎", "info"))
+        style = discord.ButtonStyle.success if kind == "consultar" else discord.ButtonStyle.secondary
         row = None
         for index, (label, emoji, mode) in enumerate(buttons):
             if index % 2 == 0:
                 row = discord.ui.ActionRow()
                 container.add_item(row)
-            row.add_item(SimplePanelButton(label, emoji, mode))
+            row.add_item(SimplePanelButton(label, emoji, mode, style=style))
         self.add_item(container)
 
 

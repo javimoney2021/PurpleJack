@@ -59,6 +59,14 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
                    if row["type"] == 1 for button in row["components"]]
         self.assertEqual([button["style"] for button in buttons], [3] * 4)
 
+    def test_consultar_buttons_are_green_and_trabajar_buttons_stay_gray(self):
+        for kind, style in (("consultar", 3), ("trabajar", 2)):
+            with self.subTest(kind=kind):
+                panel = SimplePanel(1, kind).to_components()[0]
+                rows = [row["components"] for row in panel["components"] if row["type"] == 1]
+                self.assertEqual([[button["style"] for button in row] for row in rows],
+                                 [[style, style]] * 3)
+
     async def test_panel_autodelete_closes_menu_without_ending_game(self):
         panel = GamePanel(1, 100, None)
         panel.active.add("memo")
