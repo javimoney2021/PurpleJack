@@ -12,6 +12,7 @@ os.environ.setdefault("DISCORD_TOKEN", "test-token")
 os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
 os.environ.setdefault("GUILD_ID", "980073134411644939")
 
+from core.config import COIN
 from modules.player_panels import (
     GamePanel, PanelContext, SimplePanel, RouletteNumber, _delete_panel_after,
     JUGAR_THUMBNAIL, CONSULTAR_THUMBNAIL, EMPLEOS_THUMBNAIL,
@@ -40,6 +41,16 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(section["type"], 9)
             self.assertEqual(section["accessory"]["type"], 11)
             self.assertEqual(section["accessory"]["media"]["url"], expected)
+
+    def test_panel_accents_and_bet_currency(self):
+        game = GamePanel(1, 100, None)
+        game.build()
+        container = game.to_components()[0]
+        self.assertEqual(container["accent_color"], 0xED4245)
+        self.assertIn(f"Apuesta seleccionada: **100** {COIN}",
+                      container["components"][0]["components"][0]["content"])
+        self.assertEqual(SimplePanel(1, "consultar").to_components()[0]["accent_color"], 0xED4245)
+        self.assertEqual(SimplePanel(1, "trabajar").to_components()[0]["accent_color"], 0xED4245)
 
     async def test_panel_autodelete_closes_menu_without_ending_game(self):
         panel = GamePanel(1, 100, None)

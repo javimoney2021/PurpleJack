@@ -10,6 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from core.config import COIN
 from core.database import get_command_cooldown, get_game_cooldown
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ EMPLEOS_THUMBNAIL = (
 )
 PANEL_LIFETIME_SECONDS = 60
 ROULETTE_OPTIONS_DELETE_DELAY = 2
+RED_PANEL_ACCENT = 0xED4245
 
 
 async def _delete_panel_after(view: discord.ui.LayoutView, message, delay: int) -> None:
@@ -226,10 +228,10 @@ class GamePanel(discord.ui.LayoutView):
 
     def build(self):
         self.clear_items()
-        container = discord.ui.Container(accent_color=0x7B42D6)
+        container = discord.ui.Container(accent_color=RED_PANEL_ACCENT)
         container.add_item(discord.ui.Section(
             discord.ui.TextDisplay(
-                f"## 🎮 Juegos PurpleJack\nApuesta seleccionada: **{self.bet}** PurpleCoin. "
+                f"## 🎮 Juegos PurpleJack\nApuesta seleccionada: **{self.bet}** {COIN}. "
                 "Escoge un juego; su tablero se publicará en el canal."
             ),
             accessory=discord.ui.Thumbnail(
@@ -471,7 +473,7 @@ class SimplePanel(discord.ui.LayoutView):
         super().__init__(timeout=900)
         self.owner_id = owner_id
         self.kind = kind
-        container = discord.ui.Container(accent_color=0x7B42D6)
+        container = discord.ui.Container(accent_color=RED_PANEL_ACCENT)
         if kind == "trabajar":
             container.add_item(discord.ui.Section(
                 discord.ui.TextDisplay(
