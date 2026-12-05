@@ -26,6 +26,8 @@ SABOTEADOR_FALLO_PORCENTAJE = 0.15
 def _gift_rob_notice(is_grinch: bool, transfer: dict) -> str:
     if not is_grinch:
         return ""
+    if transfer.get("gift_status") == "cooldown":
+        return "\nEl Árbol de Navidad de este usuario se quedó sin regalos, ¡inténtalo más tarde!"
     return "\n🎄 Te llevaste **2 🎁**." if transfer.get("gifts") else "\nSin regalos a robar."
 
 

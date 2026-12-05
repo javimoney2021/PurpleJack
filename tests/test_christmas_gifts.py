@@ -16,6 +16,21 @@ from modules.staff import Staff
 
 
 class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
+    async def test_grinch_cooldown_is_per_pair_and_only_extended_by_success(self):
+        conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[4600, None, 4600, None]), execute=AsyncMock())
+        with patch.object(database, "_transfer_christmas_gifts", new=AsyncMock(
+            side_effect=[(3, 4), (1, 6), None],
+        )) as transfer:
+            self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4599), ("cooldown", None))
+            transfer.assert_not_awaited()
+            self.assertEqual(await database._steal_grinch_gifts(conn, 8, 1, 4599), ("stolen", (3, 4)))
+            self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4600), ("stolen", (1, 6)))
+            self.assertEqual(await database._steal_grinch_gifts(conn, 9, 1, 4600), ("insufficient", None))
+        self.assertEqual([call.args[1:] for call in conn.fetchval.await_args_list],
+                         [(1, 4), (1, 8), (1, 4), (1, 9)])
+        self.assertEqual([call.args[1:] for call in conn.execute.await_args_list],
+                         [(1, 8, 8199), (1, 4, 8200)])
+
     def test_reward_rules(self):
         for game in ("ruleta", "dados", "bj", "memo", "crime"):
             self.assertIn(gift_reward(game, "win"), range(3, 6))

@@ -8,7 +8,7 @@ import uuid
 import asyncpg
 from settings import DATABASE_URL
 from core import cache
-from core.christmas_rules import GIFT_FEES, GIFT_GAMES, gift_reward
+from core.christmas_rules import GIFT_FEES, GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS, gift_reward
 from core.config import (
     BRT,
     FAILED_ITEM_LOG_RETENTION_SECONDS,
@@ -831,6 +831,24 @@ async def _transfer_christmas_gifts(conn, sender_id: int, target_id: int, amount
     return sender, target
 
 
+async def _steal_grinch_gifts(conn, victim_id: int, robber_id: int, now: float):
+    """Llamar dentro de la transferencia de monedas, con ambas filas de usuarios bloqueadas."""
+    expires_at = await conn.fetchval("""
+        SELECT expires_at FROM christmas_grinch_cooldowns WHERE robber_id=$1 AND victim_id=$2
+    """, robber_id, victim_id)
+    if expires_at is not None and now < expires_at:
+        return "cooldown", None
+    balances = await _transfer_christmas_gifts(conn, victim_id, robber_id, 2)
+    if balances is None:
+        return "insufficient", None
+    await conn.execute("""
+        INSERT INTO christmas_grinch_cooldowns (robber_id, victim_id, expires_at)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (robber_id, victim_id) DO UPDATE SET expires_at=EXCLUDED.expires_at
+    """, robber_id, victim_id, now + GRINCH_GIFT_COOLDOWN_SECONDS)
+    return "stolen", balances
+
+
 async def send_christmas_gifts(sender_id: int, target_id: int, amount: int,
                                request_id: str, guild_id: int) -> str:
     fee = GIFT_FEES.get(amount)
@@ -982,6 +1000,13 @@ async def init_db():
                 PRIMARY KEY (sender_id, day, target_id)
             );
             CREATE INDEX IF NOT EXISTS christmas_gift_sends_target_idx ON christmas_gift_sends (target_id);
+            CREATE TABLE IF NOT EXISTS christmas_grinch_cooldowns (
+                robber_id BIGINT NOT NULL,
+                victim_id BIGINT NOT NULL,
+                expires_at DOUBLE PRECISION NOT NULL,
+                PRIMARY KEY (robber_id, victim_id)
+            );
+            CREATE INDEX IF NOT EXISTS christmas_grinch_victim_idx ON christmas_grinch_cooldowns (victim_id);
         """)
 
         await conn.execute("""
@@ -1598,6 +1623,7 @@ async def purge_user_data(user_id: int, inactive_before: float | None = None):
                     )
                 """, user_id)
                 await conn.execute("DELETE FROM christmas_gift_sends WHERE sender_id=$1 OR target_id=$1", user_id)
+                await conn.execute("DELETE FROM christmas_grinch_cooldowns WHERE robber_id=$1 OR victim_id=$1", user_id)
                 inventory_rows = await conn.fetch(
                     "SELECT item_id, cantidad FROM inventario WHERE user_id=$1 FOR UPDATE",
                     user_id,
@@ -1790,6 +1816,7 @@ async def transfer_balance(
         sender_balance = sender["balance"] - amount
         recipient_balance = recipient["balance"] + amount
         gift_balances = None
+        gift_status = None
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await conn.fetch(
@@ -1855,7 +1882,7 @@ async def transfer_balance(
                         protection_expires_at,
                     )
                 if steal_christmas_gifts:
-                    gift_balances = await _transfer_christmas_gifts(conn, sender_id, recipient_id, 2)
+                    gift_status, gift_balances = await _steal_grinch_gifts(conn, sender_id, recipient_id, now)
 
         cache.update_cached_balance(
             sender_id,
@@ -1875,6 +1902,7 @@ async def transfer_balance(
             "amount": amount,
             "victim_protection_expires_at": protection_expires_at,
             "gifts": 2 if gift_balances is not None else 0,
+            "gift_status": gift_status,
         }
 
 

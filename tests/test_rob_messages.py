@@ -12,7 +12,7 @@ from modules.rob import Rob
 
 
 class RobMessageTests(unittest.IsolatedAsyncioTestCase):
-    async def _run_rob(self, *, success: bool, saboteador: bool, grinch=False, gifts=0):
+    async def _run_rob(self, *, success: bool, saboteador: bool, grinch=False, gifts=0, gift_status=None):
         author = SimpleNamespace(
             id=1,
             mention="<@1>",
@@ -41,12 +41,25 @@ class RobMessageTests(unittest.IsolatedAsyncioTestCase):
              patch("modules.rob.cache.get_veterano_config", return_value=veterano_config), \
              patch("modules.rob.cache.get_saboteador_role_ids", return_value={77}), \
              patch("modules.rob.random.random", return_value=0.0 if success else 0.99), \
-             patch("modules.rob.transfer_balance", new=AsyncMock(return_value={"ok": True, "gifts": gifts})) as transfer, \
+             patch("modules.rob.transfer_balance", new=AsyncMock(return_value={
+                 "ok": True, "gifts": gifts, "gift_status": gift_status,
+             })) as transfer, \
              patch("modules.rob.update_balance", new=AsyncMock()) as penalize, \
              patch.object(Rob, "_set_rob_cooldown", new=AsyncMock(return_value=None)), \
              patch("modules.rob.send_cd_boost_notice", new=AsyncMock()):
             await Rob(None).rob(ctx, target)
         return ctx.message.reply.await_args.args[0], transfer, penalize
+
+    async def test_grinch_repeat_still_reports_successful_coin_theft(self):
+        for saboteador in (False, True):
+            message, transfer, penalize = await self._run_rob(
+                success=True, saboteador=saboteador, grinch=True, gift_status="cooldown",
+            )
+            self.assertIn("exitosamente", message)
+            self.assertIn("El Árbol de Navidad de este usuario se quedó sin regalos", message)
+            self.assertNotIn("Te llevaste **2 🎁**", message)
+            transfer.assert_awaited_once()
+            penalize.assert_not_awaited()
 
     async def test_grinch_only_steals_gifts_on_success(self):
         for success, gifts, notice in ((True, 2, "Te llevaste **2 🎁**"),
