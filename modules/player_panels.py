@@ -187,7 +187,7 @@ async def _owned(view, interaction: discord.Interaction) -> bool:
 
 class GameButton(discord.ui.Button):
     def __init__(self, game: str, disabled: bool):
-        super().__init__(label=GAMES[game][0], style=discord.ButtonStyle.primary,
+        super().__init__(label=GAMES[game][0], style=discord.ButtonStyle.success,
                          disabled=disabled)
         self.game = game
 
