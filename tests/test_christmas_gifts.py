@@ -94,11 +94,11 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gift_send_persists_fee_limits_and_outbox_before_updating_ram(self):
         for prior, bank, balances, expected in (
-            ([], 30_000, (0, 8), "ok"),
+            ([], 10_000, (0, 8), "ok"),
             ([{"target_id": 2, "request_id": "old"}], 100_000, (0, 8), "already_sent"),
             ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4)], 100_000, (0, 8), "daily_limit"),
-            ([], 29_999, (0, 8), "bank"),
-            ([], 30_000, None, "gifts"),
+            ([], 9_999, (0, 8), "bank"),
+            ([], 10_000, None, "gifts"),
         ):
             with self.subTest(expected=expected):
                 pool, conn = MagicMock(), MagicMock()
@@ -129,7 +129,7 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         member = SimpleNamespace(id=2, bot=False, mention="<@2>")
         await PlayerCommands.regalar.callback(PlayerCommands(None), interaction, member, 10)
         sent = interaction.response.send_message.await_args
-        self.assertIn("60.000", sent.args[0])
+        self.assertIn("20.000", sent.args[0])
         self.assertTrue(sent.kwargs["ephemeral"])
         view = sent.kwargs["view"]
         self.assertIsInstance(view, GiftConfirmation)

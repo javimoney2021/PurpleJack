@@ -1,6 +1,6 @@
 import random
 
-GIFT_FEES = {5: 30_000, 10: 60_000}
+GIFT_FEES = {5: 10_000, 10: 20_000}
 GRINCH_ROLE_ID = 1578845227987370034
 GRINCH_GIFT_COOLDOWN_SECONDS = 3600
 GIFT_GAMES = {"ruleta", "dados", "bj", "memo"}
