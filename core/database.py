@@ -9,7 +9,7 @@ import asyncpg
 from settings import DATABASE_URL
 from core import cache
 from core.christmas_rules import (
-    GIFT_FEES, GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS, christmas_drop_active, gift_reward,
+    GIFT_FEES, GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS, christmas_drop_active, gift_reward, roll_grinch_gifts,
 )
 from core.config import (
     BRT,
@@ -839,16 +839,17 @@ async def _steal_grinch_gifts(conn, victim_id: int, robber_id: int, now: float):
         SELECT expires_at FROM christmas_grinch_cooldowns WHERE robber_id=$1 AND victim_id=$2
     """, robber_id, victim_id)
     if expires_at is not None and now < expires_at:
-        return "cooldown", None
-    balances = await _transfer_christmas_gifts(conn, victim_id, robber_id, 2)
+        return "cooldown", None, 0
+    amount = roll_grinch_gifts()
+    balances = await _transfer_christmas_gifts(conn, victim_id, robber_id, amount)
     if balances is None:
-        return "insufficient", None
+        return "insufficient", None, 0
     await conn.execute("""
         INSERT INTO christmas_grinch_cooldowns (robber_id, victim_id, expires_at)
         VALUES ($1, $2, $3)
         ON CONFLICT (robber_id, victim_id) DO UPDATE SET expires_at=EXCLUDED.expires_at
     """, robber_id, victim_id, now + GRINCH_GIFT_COOLDOWN_SECONDS)
-    return "stolen", balances
+    return "stolen", balances, amount
 
 
 async def send_christmas_gifts(sender_id: int, target_id: int, amount: int,
@@ -1819,6 +1820,7 @@ async def transfer_balance(
         recipient_balance = recipient["balance"] + amount
         gift_balances = None
         gift_status = None
+        gifts_stolen = 0
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await conn.fetch(
@@ -1884,7 +1886,7 @@ async def transfer_balance(
                         protection_expires_at,
                     )
                 if steal_christmas_gifts:
-                    gift_status, gift_balances = await _steal_grinch_gifts(conn, sender_id, recipient_id, now)
+                    gift_status, gift_balances, gifts_stolen = await _steal_grinch_gifts(conn, sender_id, recipient_id, now)
 
         cache.update_cached_balance(
             sender_id,
@@ -1903,7 +1905,7 @@ async def transfer_balance(
             "ok": True,
             "amount": amount,
             "victim_protection_expires_at": protection_expires_at,
-            "gifts": 2 if gift_balances is not None else 0,
+            "gifts": gifts_stolen,
             "gift_status": gift_status,
         }
 

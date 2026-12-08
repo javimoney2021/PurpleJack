@@ -54,12 +54,14 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[4600, None, 4600, None]), execute=AsyncMock())
         with patch.object(database, "_transfer_christmas_gifts", new=AsyncMock(
             side_effect=[(3, 4), (1, 6), None],
-        )) as transfer:
-            self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4599), ("cooldown", None))
+        )) as transfer, patch("core.christmas_rules.random.randint", side_effect=[5, 10, 8]) as roll:
+            self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4599), ("cooldown", None, 0))
             transfer.assert_not_awaited()
-            self.assertEqual(await database._steal_grinch_gifts(conn, 8, 1, 4599), ("stolen", (3, 4)))
-            self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4600), ("stolen", (1, 6)))
-            self.assertEqual(await database._steal_grinch_gifts(conn, 9, 1, 4600), ("insufficient", None))
+            self.assertEqual(await database._steal_grinch_gifts(conn, 8, 1, 4599), ("stolen", (3, 4), 5))
+            self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4600), ("stolen", (1, 6), 10))
+            self.assertEqual(await database._steal_grinch_gifts(conn, 9, 1, 4600), ("insufficient", None, 0))
+        self.assertEqual([call.args for call in roll.call_args_list], [(5, 10)] * 3)
+        self.assertEqual([call.args[1:] for call in transfer.await_args_list], [(8, 1, 5), (4, 1, 10), (9, 1, 8)])
         self.assertEqual([call.args[1:] for call in conn.fetchval.await_args_list],
                          [(1, 4), (1, 8), (1, 4), (1, 9)])
         self.assertEqual([call.args[1:] for call in conn.execute.await_args_list],

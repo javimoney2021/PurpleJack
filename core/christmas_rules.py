@@ -6,6 +6,12 @@ from core.config import BRT
 GIFT_FEES = {20: 10_000, 50: 15_000, 100: 30_000}
 GRINCH_ROLE_ID = 1578845227987370034
 GRINCH_GIFT_COOLDOWN_SECONDS = 3600
+
+
+def roll_grinch_gifts() -> int:
+    return random.randint(5, 10)
+
+
 GIFT_GAMES = {"ruleta", "dados", "bj", "memo"}
 CHRISTMAS_DROP_CHANNEL_ID = 1503028597005222091
 CHRISTMAS_DROP_ROLE_ID = 1527103455313793136

@@ -57,12 +57,13 @@ class RobMessageTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIn("exitosamente", message)
             self.assertIn("El Árbol de Navidad de este usuario se quedó sin regalos", message)
-            self.assertNotIn("Te llevaste **2 🎁**", message)
+            self.assertNotIn("Te llevaste", message)
             transfer.assert_awaited_once()
             penalize.assert_not_awaited()
 
     async def test_grinch_only_steals_gifts_on_success(self):
-        for success, gifts, notice in ((True, 2, "Te llevaste **2 🎁**"),
+        for success, gifts, notice in ((True, 5, "Te llevaste **5 🎁**"),
+                                       (True, 10, "Te llevaste **10 🎁**"),
                                        (True, 0, "Sin regalos a robar."),
                                        (False, 0, None)):
             message, transfer, _ = await self._run_rob(success=success, saboteador=False, grinch=True, gifts=gifts)
