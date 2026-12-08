@@ -207,12 +207,15 @@ class PlayerCommands(commands.Cog):
 
     @app_commands.command(name="regalar", description="Envía regalos de Navidad a un amigo")
     @app_commands.describe(usuario="Miembro que recibirá los regalos", cantidad="Cantidad de regalos a enviar")
-    @app_commands.choices(cantidad=[app_commands.Choice(name=f"{amount} 🎁", value=amount) for amount in GIFT_FEES])
+    @app_commands.choices(cantidad=[
+        app_commands.Choice(name=f"{amount} 🎁 · {fee // 1_000}k PurpleCoins", value=amount)
+        for amount, fee in GIFT_FEES.items()
+    ])
     async def regalar(self, interaction: discord.Interaction, usuario: discord.Member, cantidad: int):
         if usuario.bot or usuario.id == interaction.user.id:
             return await interaction.response.send_message("Solo puedes regalar a otro miembro que no sea bot.", ephemeral=True)
         if cantidad not in GIFT_FEES:
-            return await interaction.response.send_message("Elige 5 o 10 regalos.", ephemeral=True)
+            return await interaction.response.send_message("Elige 20, 50 o 100 regalos.", ephemeral=True)
         fee = f"{GIFT_FEES[cantidad]:,}".replace(",", ".")
         await interaction.response.send_message(
             f"Enviarás **{cantidad} 🎁** de tu saldo a {usuario.mention}. "

@@ -8,7 +8,9 @@ import uuid
 import asyncpg
 from settings import DATABASE_URL
 from core import cache
-from core.christmas_rules import GIFT_FEES, GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS, gift_reward
+from core.christmas_rules import (
+    GIFT_FEES, GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS, christmas_drop_active, gift_reward,
+)
 from core.config import (
     BRT,
     FAILED_ITEM_LOG_RETENTION_SECONDS,
@@ -917,10 +919,12 @@ async def resolve_christmas_basic_action(user_id: int, game: str, now: int,
                 """, user_id, new_balance, new_bank,
                     now if game == "work" else stored["cooldown_work"],
                     now if game == "crime" else stored["cooldown_crime"])
-                gifts = gift_reward(game, "win" if success else "loss")
-                balance = await _credit_christmas_gifts(conn, user_id, gifts)
+                gifts = gift_reward(game, "win" if success else "loss") if christmas_drop_active() else 0
+                if gifts:
+                    balance = await _credit_christmas_gifts(conn, user_id, gifts)
             cache.set_cache(user_id, {**stored, "balance": new_balance, "bank": new_bank, cooldown_key: now})
-            cache.set_christmas_gift_balance(user_id, balance)
+            if gifts:
+                cache.set_christmas_gift_balance(user_id, balance)
     return {"gifts": gifts}
 
 
@@ -939,7 +943,7 @@ async def record_christmas_gifts_received(conn, user_id: int, quantity: int,
 
 
 async def claim_christmas_gift_report(day: date):
-    """Reserva la publicación una sola vez y devuelve todos los primeros puestos."""
+    """Reserva la publicación una sola vez y devuelve hasta tres receptores."""
     async with pool.acquire() as conn:
         async with conn.transaction():
             claimed = await conn.fetchval("""
@@ -950,10 +954,8 @@ async def claim_christmas_gift_report(day: date):
                 return []
             return await conn.fetch("""
                 SELECT user_id, received FROM christmas_gift_daily
-                WHERE day=$1 AND received = (
-                    SELECT MAX(received) FROM christmas_gift_daily WHERE day=$1
-                )
-                ORDER BY user_id ASC
+                WHERE day=$1
+                ORDER BY received DESC, user_id ASC LIMIT 3
             """, day)
 
 
@@ -2469,7 +2471,7 @@ async def finalize_wager(
                     wager_id,
                 )
                 gifts = 0
-                if status != "refunded" and wager.get("game") in GIFT_GAMES:
+                if status != "refunded" and wager.get("game") in GIFT_GAMES and christmas_drop_active():
                     outcome = "win" if payout > wager["amount"] else "loss" if payout == 0 else "push"
                     gifts = gift_reward(wager["game"], outcome)
                     if gifts:

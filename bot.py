@@ -68,7 +68,7 @@ from core.database import (
     delete_expired_failed_item_use_logs,
 )
 from core import cache
-from core.christmas_reports import christmas_gift_report_worker
+from core.christmas_reports import christmas_drop_notice_worker, christmas_gift_report_worker
 from core.game_reminders import init_game_reminders, game_reminder_worker
 from core.config import (
     AYUDA_CHANNEL_ID, LOG_CHANNEL_ID, STAFF_ROLE_ID, PUNISHMENT_ROLE_ID,
@@ -200,6 +200,7 @@ wager_recovery_task = None
 inactive_purge_task = None
 log_cleanup_task = None
 christmas_report_task = None
+christmas_drop_notice_task = None
 christmas_gift_cache_loaded = False
 game_reminder_task = None
 cache_flush_task = None
@@ -725,7 +726,7 @@ def verify_christmas_cog(client, published_names, *, cache_loaded: bool, report_
 async def on_ready():
     global cargos_task, wager_recovery_task
     global inactive_purge_task, log_cleanup_task, game_reminder_task, slash_sync_done
-    global cache_flush_task, christmas_report_task
+    global cache_flush_task, christmas_report_task, christmas_drop_notice_task
     logger.info(f"Bot conectado como {bot.user}")
     logger.info(
         "Caché iniciada | Flush cada %s segundos",
@@ -781,6 +782,10 @@ async def on_ready():
     if not TEST_MODE and (christmas_report_task is None or christmas_report_task.done()):
         christmas_report_task = asyncio.create_task(
             christmas_gift_report_worker(bot), name="reporte-regalos-navidad-worker",
+        )
+    if not TEST_MODE and (christmas_drop_notice_task is None or christmas_drop_notice_task.done()):
+        christmas_drop_notice_task = asyncio.create_task(
+            christmas_drop_notice_worker(bot), name="avisos-drop-regalos-navidad-worker",
         )
     if published_names is not None:
         verify_christmas_cog(

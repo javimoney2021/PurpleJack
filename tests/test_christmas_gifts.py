@@ -9,13 +9,47 @@ os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
 
 from core import cache, database
 from core.config import BRT, COORDINADOR_ROLE_ID, STAFF_ROLE_ID, LOG_CHANNEL_ID
-from core.christmas_reports import publish_christmas_gift_report
-from core.christmas_rules import gift_reward
+from core.christmas_reports import publish_christmas_drop_notice, publish_christmas_gift_report
+from core.christmas_rules import CHRISTMAS_DROP_CHANNEL_ID, CHRISTMAS_DROP_ROLE_ID, christmas_drop_active, gift_reward
 from modules.player_commands import GiftConfirmation, PlayerCommands
 from modules.staff import Staff
 
 
 class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
+    def test_drop_switch_uses_brt_and_all_boundaries(self):
+        for hour, minute, enabled in (
+            (0, 0, False), (11, 59, False), (12, 0, True), (14, 59, True),
+            (15, 0, False), (16, 59, False), (17, 0, True), (19, 59, True),
+            (20, 0, False), (21, 29, False), (21, 30, True), (21, 57, True),
+            (21, 58, False), (23, 59, False),
+        ):
+            now = datetime(2026, 12, 8, hour, minute, 59, tzinfo=BRT)
+            self.assertIs(christmas_drop_active(now), enabled, now)
+        self.assertTrue(christmas_drop_active(datetime.fromisoformat("2026-12-08T15:00:00+00:00")))
+
+    async def test_drop_notices_ping_only_the_role_and_last_close_is_silent(self):
+        channel = SimpleNamespace(send=AsyncMock())
+        bot = SimpleNamespace(get_channel=MagicMock(return_value=channel))
+        with patch("core.christmas_reports.claim_maintenance_job", new=AsyncMock(
+            side_effect=[{"claimed": True}] * 5 + [{"claimed": False}],
+        )) as claim:
+            for hour, minute in ((12, 0), (15, 0), (17, 0), (20, 0), (21, 30), (21, 30)):
+                await publish_christmas_drop_notice(bot, datetime(2026, 12, 8, hour, minute, tzinfo=BRT))
+            next_boundary = await publish_christmas_drop_notice(bot, datetime(2026, 12, 8, 21, 58, tzinfo=BRT))
+        self.assertEqual(next_boundary, datetime(2026, 12, 9, 12, 0, tzinfo=BRT))
+        self.assertEqual(claim.await_count, 6)
+        self.assertEqual(channel.send.await_count, 5)
+        bot.get_channel.assert_called_with(CHRISTMAS_DROP_CHANNEL_ID)
+        sent = channel.send.await_args_list
+        self.assertEqual(sent[0].args, sent[2].args)
+        self.assertEqual(sent[1].args, sent[3].args)
+        self.assertIn("Activado **🎁**", sent[0].args[0])
+        self.assertIn("Pausado **<:1Botao:1443983971485483171>**", sent[1].args[0])
+        self.assertIn("***La Nave cerrará pronto...***", sent[4].args[0])
+        for call in sent:
+            self.assertTrue(call.args[0].endswith(f"-# <@&{CHRISTMAS_DROP_ROLE_ID}>"))
+            self.assertEqual([role.id for role in call.kwargs["allowed_mentions"].roles], [CHRISTMAS_DROP_ROLE_ID])
+
     async def test_grinch_cooldown_is_per_pair_and_only_extended_by_success(self):
         conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[4600, None, 4600, None]), execute=AsyncMock())
         with patch.object(database, "_transfer_christmas_gifts", new=AsyncMock(
@@ -40,7 +74,9 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gift_reward("work", "loss"), 3)
 
     async def test_basic_actions_persist_coin_result_and_reward_and_enforce_cooldown(self):
-        for game, success, expected in (("work", True, 3), ("crime", True, 4), ("crime", False, 1)):
+        for game, success, active, expected in (("work", True, True, 3), ("crime", True, True, 4),
+                                                ("crime", False, True, 1), ("work", True, False, 0),
+                                                ("crime", False, False, 0)):
             pool, conn = MagicMock(), MagicMock()
             pool.acquire.return_value.__aenter__.return_value = conn
             user = {"bank": 500, "balance": 1000, "cooldown_work": 0, "cooldown_crime": 0}
@@ -50,12 +86,16 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(cache, "get_cached", return_value=user), patch.object(cache, "set_cache") as save, \
                  patch.object(cache, "_christmas_gift_balances", {}), \
                  patch.object(database, "_credit_christmas_gifts", new=AsyncMock(return_value=expected)) as credit, \
+                 patch.object(database, "christmas_drop_active", return_value=active), \
                  patch("core.christmas_rules.random.randint", return_value=4):
                 self.assertEqual(await database.resolve_christmas_basic_action(42, game, 300, 60, 20, success),
                                  {"gifts": expected})
                 self.assertEqual(await database.resolve_christmas_basic_action(42, game, 301, 60, 20, success),
                                  {"expires_at": 360})
-                credit.assert_awaited_once_with(conn, 42, expected)
+                if expected:
+                    credit.assert_awaited_once_with(conn, 42, expected)
+                else:
+                    credit.assert_not_awaited()
                 conn.execute.assert_awaited_once()
                 self.assertEqual(save.call_args.args[1]["bank"], 500 if success else 480)
                 self.assertEqual(save.call_args.args[1]["balance"], 1020 if success else 1000)
@@ -67,6 +107,7 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
             ("memo", 300, "settled", True, 4), ("bj", 0, "settled", True, 1),
             ("bj", 100, "settled", True, 0), ("dados", 100, "refunded", True, 0),
             ("ruleta", 200, "settled", False, 0), ("carrera", 200, "settled", True, 0),
+            ("memo", 0, "lost", True, 0),
         ):
             with self.subTest(game=game, status=status, payout=payout, pending=pending):
                 pool, conn = MagicMock(), MagicMock()
@@ -82,6 +123,7 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
                      patch.object(cache, "update_cached_balance"), \
                      patch.object(cache, "_christmas_gift_balances", {}), \
                      patch.object(database, "_credit_christmas_gifts", new=AsyncMock(return_value=expected)) as credit, \
+                     patch.object(database, "christmas_drop_active", return_value=not (game == "memo" and payout == 0)), \
                      patch("core.christmas_rules.random.randint", return_value=4):
                     result = await database.finalize_wager("wager", payout=payout, status=status)
                     self.assertEqual(result["ok"], pending)
@@ -94,10 +136,10 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gift_send_persists_fee_limits_and_outbox_before_updating_ram(self):
         for prior, bank, balances, expected in (
-            ([], 10_000, (0, 8), "ok"),
-            ([{"target_id": 2, "request_id": "old"}], 100_000, (0, 8), "already_sent"),
-            ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4)], 100_000, (0, 8), "daily_limit"),
-            ([], 9_999, (0, 8), "bank"),
+            ([], 10_000, (0, 23), "ok"),
+            ([{"target_id": 2, "request_id": "old"}], 100_000, (0, 23), "already_sent"),
+            ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4)], 100_000, (0, 23), "daily_limit"),
+            ([], 9_999, (0, 23), "bank"),
             ([], 10_000, None, "gifts"),
         ):
             with self.subTest(expected=expected):
@@ -109,13 +151,13 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
                 sender = {"bank": bank}
                 with patch.object(database, "pool", pool), patch.object(database, "get_user", new=AsyncMock()), \
                      patch.object(cache, "get_cached", return_value=sender), \
-                     patch.object(cache, "_christmas_gift_balances", {1: 5, 2: 3}), \
+                     patch.object(cache, "_christmas_gift_balances", {1: 20, 2: 3}), \
                      patch.object(database, "_transfer_christmas_gifts", new=AsyncMock(return_value=balances)) as transfer:
-                    self.assertEqual(await database.send_christmas_gifts(1, 2, 5, "req", 99), expected)
+                    self.assertEqual(await database.send_christmas_gifts(1, 2, 20, "req", 99), expected)
                     if expected == "ok":
-                        transfer.assert_awaited_once_with(conn, 1, 2, 5)
+                        transfer.assert_awaited_once_with(conn, 1, 2, 20)
                         self.assertEqual(sender["bank"], 0)
-                        self.assertEqual(cache.get_christmas_gift_balance(2), 8)
+                        self.assertEqual(cache.get_christmas_gift_balance(2), 23)
                         self.assertIn("item_use_log_outbox", conn.execute.await_args.args[0])
                         self.assertIn("<@2>", conn.execute.await_args.args[-2])
                     else:
@@ -127,21 +169,24 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(id=123, user=SimpleNamespace(id=1),
                                       response=SimpleNamespace(send_message=AsyncMock()))
         member = SimpleNamespace(id=2, bot=False, mention="<@2>")
-        await PlayerCommands.regalar.callback(PlayerCommands(None), interaction, member, 10)
+        await PlayerCommands.regalar.callback(PlayerCommands(None), interaction, member, 50)
         sent = interaction.response.send_message.await_args
-        self.assertIn("20.000", sent.args[0])
+        self.assertIn("15.000", sent.args[0])
         self.assertTrue(sent.kwargs["ephemeral"])
         view = sent.kwargs["view"]
         self.assertIsInstance(view, GiftConfirmation)
         self.assertEqual([child.style.value for child in view.children], [3, 4])
         choice = next(p for p in PlayerCommands.regalar.parameters if p.name == "cantidad")
-        self.assertEqual([value.value for value in choice.choices], [5, 10])
+        self.assertEqual([(value.value, value.name) for value in choice.choices], [
+            (20, "20 🎁 · 10k PurpleCoins"), (50, "50 🎁 · 15k PurpleCoins"),
+            (100, "100 🎁 · 30k PurpleCoins"),
+        ])
         click = SimpleNamespace(guild_id=99, response=SimpleNamespace(defer=AsyncMock()),
                                 edit_original_response=AsyncMock())
         with patch("modules.player_commands.send_christmas_gifts", new=AsyncMock(return_value="already_sent")) as send:
             await view.confirm.callback(click)
             await view.confirm.callback(click)
-        send.assert_awaited_once_with(1, 2, 10, "123", 99)
+        send.assert_awaited_once_with(1, 2, 50, "123", 99)
         self.assertEqual(click.edit_original_response.await_args.kwargs["content"],
                          "Ya enviaste regalos a este usuario hoy")
 
@@ -201,18 +246,23 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
             await publish_christmas_gift_report(bot, day)
         bot.get_channel.assert_called_once_with(LOG_CHANNEL_ID)
         channel.send.assert_awaited_once()
-        self.assertIn("<@42>, lograste obtener **17 🎁**", channel.send.await_args.args[0])
+        self.assertIn("**<@42>**! Conseguiste **17 🎁**", channel.send.await_args.args[0])
 
-    async def test_tied_winners_are_all_mentioned_in_plural(self):
+    async def test_top_three_reports_each_total_and_marks_ties(self):
         channel = SimpleNamespace(send=AsyncMock())
         bot = SimpleNamespace(get_channel=MagicMock(return_value=channel))
         with patch("core.christmas_reports.claim_christmas_gift_report", new=AsyncMock(
-            return_value=[{"user_id": uid, "received": 17} for uid in (42, 43, 44)],
+            return_value=[{"user_id": uid, "received": total}
+                          for uid, total in [(42, 500), (43, 500), (44, 200)]],
         )):
             await publish_christmas_gift_report(bot, datetime(2026, 12, 5).date())
         channel.send.assert_awaited_once()
-        self.assertIn("¡Empate! ¡Felicidades <@42> <@43> <@44>, lograron obtener **17 🎁**",
-                      channel.send.await_args.args[0])
+        self.assertEqual(channel.send.await_args.args[0].splitlines(), [
+            "🏆 **Top 3 de regalos del día**",
+            "¡Felicidades **<@42>**! Conseguiste **500 🎁** el día de hoy! 🤝 Empate",
+            "¡Felicidades **<@43>**! Conseguiste **500 🎁** el día de hoy! 🤝 Empate",
+            "¡Felicidades **<@44>**! Conseguiste **200 🎁** el día de hoy!",
+        ])
         self.assertEqual([user.id for user in channel.send.await_args.kwargs["allowed_mentions"].users],
                          [42, 43, 44])
 

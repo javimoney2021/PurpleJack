@@ -1,9 +1,34 @@
 import random
+from datetime import datetime
 
-GIFT_FEES = {5: 10_000, 10: 20_000}
+from core.config import BRT
+
+GIFT_FEES = {20: 10_000, 50: 15_000, 100: 30_000}
 GRINCH_ROLE_ID = 1578845227987370034
 GRINCH_GIFT_COOLDOWN_SECONDS = 3600
 GIFT_GAMES = {"ruleta", "dados", "bj", "memo"}
+CHRISTMAS_DROP_CHANNEL_ID = 1503028597005222091
+CHRISTMAS_DROP_ROLE_ID = 1527103455313793136
+_DROP_ON = "## El Drop de Regalos ha sido Activado **🎁**"
+_DROP_OFF = "## El Drop de Regalos ha sido Pausado **<:1Botao:1443983971485483171>**"
+# (hora, minuto, drop activo, aviso público). El último cierre es silencioso.
+CHRISTMAS_DROP_TRANSITIONS = (
+    (12, 0, True, _DROP_ON),
+    (15, 0, False, _DROP_OFF),
+    (17, 0, True, _DROP_ON),
+    (20, 0, False, _DROP_OFF),
+    (21, 30, True, "## Ultimos 30mins de Regalos Activados **🎁**\n***La Nave cerrará pronto...***"),
+    (21, 58, False, None),
+)
+
+
+def christmas_drop_active(now: datetime | None = None) -> bool:
+    local = datetime.now(BRT) if now is None else now.astimezone(BRT)
+    minute = (local.hour, local.minute)
+    for hour, start_minute, enabled, _ in reversed(CHRISTMAS_DROP_TRANSITIONS):
+        if minute >= (hour, start_minute):
+            return enabled
+    return False
 
 _WIN_MESSAGES = {
     "ruleta": "🎰 ¡La ruleta giró a tu favor! Encontraste **{amount} 🎁** bajo el árbol.",
