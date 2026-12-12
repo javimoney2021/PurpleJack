@@ -42,6 +42,7 @@ _WIN_MESSAGES = {
     "dados": "🎲 ¡Tirada navideña! Los dados te dejaron **{amount} 🎁**.",
     "bj": "🃏 ¡Le ganaste al dealer! Te llevas **{amount} 🎁** de la mesa.",
     "memo": "🧠 ¡Memoria impecable! Encontraste **{amount} 🎁** escondidos.",
+    "tres_en_raya": "❌ ¡Tres en línea! Ganaste **{amount} 🎁** navideños.",
     "crime": "🎄 ¡Tu golpe salió bien! Encontraste **{amount} 🎁**.",
     "work": "🛠️ Por tu esfuerzo, recibiste **{amount} 🎁** navideños.",
 }
@@ -50,7 +51,7 @@ _WIN_MESSAGES = {
 def gift_reward(game: str, outcome: str) -> int:
     if game == "work":
         return 3
-    if game not in GIFT_GAMES | {"crime"}:
+    if game not in GIFT_GAMES | {"crime", "tres_en_raya"}:
         return 0
     if outcome == "win":
         return random.randint(3, 5)

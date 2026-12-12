@@ -7,6 +7,7 @@ import time
 import discord
 from discord.ext import commands
 
+from core.christmas_rules import gift_notice
 from core.config import COIN, COORDINADOR_ROLE_ID, VIEJA_UNAVAILABLE, vieja_config
 from core.database import (
     TIC_TAC_TOE_GAME, get_user, refund_wager_session, renew_tic_tac_toe_wagers,
@@ -14,7 +15,6 @@ from core.database import (
 )
 
 logger = logging.getLogger(__name__)
-COORDINATOR_ONLY_DURING_DEVELOPMENT = True
 JOIN_SECONDS = 10
 TURN_SECONDS = 30
 BOT_THINK_SECONDS = 2
@@ -271,11 +271,14 @@ class Match:
         cooldown_seconds = vieja_config["cooldown_seconds"]
         expires_at = time.time() + cooldown_seconds
         cooldowns = {uid: expires_at for uid in self.wagers if uid != self.bot_user.id} if cooldown_seconds else {}
-        result = (await settle_wager_session(self.session_id, payouts, game_cooldowns=cooldowns)
-                  if cooldowns else await settle_wager_session(self.session_id, payouts))
+        humans = tuple(uid for uid in self.wagers if uid != self.bot_user.id)
+        result = await settle_wager_session(self.session_id, payouts, game_cooldowns=cooldowns or None,
+                                            gift_players=humans)
         if not result["ok"]:
             await self.cancel("La partida ya no está activa.")
             return
+        for uid, amount in result.get("gifts", {}).items():
+            text += f"\n<@{uid}> · {gift_notice(TIC_TAC_TOE_GAME, amount).strip()}"
         await self.finish(text, line, cooldowns=cooldowns)
 
     async def finish(self, text, line=(), *, cooldowns=None):
@@ -328,8 +331,6 @@ class TicTacToe(commands.Cog):
         if not vieja_config["active"]:
             return await ctx.interaction.followup.send(VIEJA_UNAVAILABLE, ephemeral=True)
         coordinator = is_coordinator(owner)
-        if COORDINATOR_ONLY_DURING_DEVELOPMENT and not coordinator:
-            return await ctx.interaction.followup.send("🚧 Juego en desarrollo, vuelve pronto.", ephemeral=True)
         if self.closing:
             return await ctx.interaction.followup.send("El juego no admite nuevas partidas en este momento.", ephemeral=True)
         if owner.id in self.active:

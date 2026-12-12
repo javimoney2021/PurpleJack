@@ -2635,6 +2635,7 @@ async def finalize_wager_session(
     refund: bool = False,
     only_if_expired: bool = False,
     game_cooldowns: dict[int, float] | None = None,
+    gift_players: tuple[int, ...] = (),
 ):
     """Liquida en una única transacción todas las apuestas pendientes de una sesión."""
     payouts = payouts or {}
@@ -2663,6 +2664,7 @@ async def finalize_wager_session(
             for user_id in user_ids
         }
         settlements = []
+        gifts, gift_balances = {}, {}
 
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -2687,6 +2689,7 @@ async def finalize_wager_session(
                 ):
                     return {"ok": False, "reason": "not_pending", "count": 0}
 
+                reward_gifts = tic_tac_toe and not refund and gift_players and christmas_drop_active()
                 for wager in locked_rows:
                     payout = (
                         wager["amount"]
@@ -2718,6 +2721,13 @@ async def finalize_wager_session(
                         wager["id"],
                     )
                     settlements.append((dict(wager), payout, status))
+                    if reward_gifts and wager["user_id"] in gift_players:
+                        uid = wager["user_id"]
+                        outcome = "win" if payout > wager["amount"] else "loss" if payout == 0 else "push"
+                        quantity = gift_reward(TIC_TAC_TOE_GAME, outcome)
+                        if quantity:
+                            gift_balances[uid] = await _credit_christmas_gifts(conn, uid, quantity)
+                            gifts[uid] = quantity
 
                 for user_id, state in states.items():
                     if tic_tac_toe:
@@ -2747,7 +2757,9 @@ async def finalize_wager_session(
         if tic_tac_toe:
             for uid, state in states.items():
                 cache.set_cache(uid, state)
-            return {"ok": True, "count": len(settlements)}
+            for uid, balance in gift_balances.items():
+                cache.set_christmas_gift_balance(uid, balance)
+            return {"ok": True, "count": len(settlements), "gifts": gifts}
 
         for wager, payout, status in settlements:
             if payout:
@@ -2769,8 +2781,9 @@ async def finalize_wager_session(
 
 
 async def settle_wager_session(session_id: str, payouts: dict[str, int], *,
-                               game_cooldowns: dict[int, float] | None = None):
-    return await finalize_wager_session(session_id, payouts, game_cooldowns=game_cooldowns)
+                               game_cooldowns: dict[int, float] | None = None,
+                               gift_players: tuple[int, ...] = ()):
+    return await finalize_wager_session(session_id, payouts, game_cooldowns=game_cooldowns, gift_players=gift_players)
 
 
 async def recover_pending_wagers():
