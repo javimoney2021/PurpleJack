@@ -63,7 +63,7 @@ class RobMessageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_grinch_only_steals_gifts_on_success(self):
         for success, gifts, notice in ((True, 5, "Te llevaste **5 🎁**"),
-                                       (True, 10, "Te llevaste **10 🎁**"),
+                                       (True, 30, "Te llevaste **30 🎁**"),
                                        (True, 0, "Sin regalos a robar."),
                                        (False, 0, None)):
             message, transfer, _ = await self._run_rob(success=success, saboteador=False, grinch=True, gifts=gifts)

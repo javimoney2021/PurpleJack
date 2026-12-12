@@ -3,13 +3,14 @@ from datetime import datetime
 
 from core.config import BRT
 
-GIFT_FEES = {20: 10_000, 50: 15_000, 100: 30_000}
+GIFT_FEES = {100: 10_000, 300: 15_000, 500: 30_000}
+GIFT_DAILY_RECIPIENT_LIMIT = 3
 GRINCH_ROLE_ID = 1578845227987370034
 GRINCH_GIFT_COOLDOWN_SECONDS = 3600
 
 
 def roll_grinch_gifts() -> int:
-    return random.randint(5, 10)
+    return random.randint(5, 30)
 
 
 GIFT_GAMES = {"ruleta", "dados", "bj", "memo"}

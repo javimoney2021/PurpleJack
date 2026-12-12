@@ -21,6 +21,7 @@ from core.database import (
     set_item_role_restrictions_db, remove_item_role_restriction_db,
     save_game_config, save_ruleta_config,
     save_rob_config, save_dados_config, save_memo_config, save_blackjack_config,
+    edit_vieja_config, toggle_vieja_config,
     clear_game_cooldowns,
     set_duel_cooldown_config, get_duel_active_config,
     set_duel_active_config, clear_command_cooldowns, set_system_toggle,
@@ -34,7 +35,7 @@ from core import cache
 from core.config import (
     ruleta_config, game_config, dados_config, memo_config,
     blackjack_config, COIN,
-    STAFF_ROLE_ID, COORDINADOR_ROLE_ID, PUNISHMENT_ROLE_ID
+    STAFF_ROLE_ID, COORDINADOR_ROLE_ID, PUNISHMENT_ROLE_ID, VIEJA_WAGER_LIMIT, VIEJA_UNAVAILABLE,
 )
 from modules.memo import _memo_cooldowns
 
@@ -798,6 +799,35 @@ class Staff(commands.Cog):
             "• Cooldowns activos reiniciados.",
             ephemeral=False,
         )
+
+    @app_commands.command(name="vieja_edit", description="Configura el cooldown y la apuesta máxima de 3 en Raya")
+    @app_commands.describe(cd="Cooldown: 30s, 20m, 2h; 0m lo desactiva", apuesta_max="Apuesta máxima por jugador")
+    @is_staff()
+    async def vieja_edit(self, interaction: discord.Interaction,
+                         cd: str,
+                         apuesta_max: app_commands.Range[int, 100, VIEJA_WAGER_LIMIT]):
+        try:
+            seconds = self.parse_cooldown(cd)
+            if not 0 <= seconds <= 2_147_483_647:
+                raise ValueError("Cooldown fuera de rango")
+        except ValueError:
+            return await interaction.response.send_message(
+                "❌ Usa una duración válida: 30s, 20m o 2h. Usa 0m para desactivarlo.", ephemeral=True,
+            )
+        await interaction.response.defer(ephemeral=True)
+        config = await edit_vieja_config(seconds, apuesta_max)
+        duration = self.parse_cooldown_str(config["cooldown_seconds"])
+        await interaction.edit_original_response(
+            content=f"✅ 3 en Raya: cooldown **{duration}** · "
+                    f"Apuesta máxima **{config['max_bet']:,}** {COIN} por jugador."
+        )
+
+    @app_commands.command(name="vieja_alternar", description="Activa o desactiva 3 en Raya")
+    @is_staff()
+    async def vieja_alternar(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        active = await toggle_vieja_config()
+        await interaction.edit_original_response(content="✅ 3 en Raya está disponible." if active else VIEJA_UNAVAILABLE)
 
     @app_commands.command(name="bj_alternar", description="Activa o desactiva la mesa de Blackjack")
     @is_staff()

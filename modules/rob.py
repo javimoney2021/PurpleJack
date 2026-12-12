@@ -78,6 +78,8 @@ class Rob(commands.Cog):
                 "❌ Usa /rob y elige un objetivo del Top 10 en el selector privado."
             )
         target = target_input
+        if getattr(target, "bot", False) is True and target.id != getattr(getattr(self.bot, "user", None), "id", None):
+            return await ctx.send("No puedes robar a otro bot.")
 
         if target == ctx.author:
             return await ctx.send(

@@ -51,7 +51,7 @@ logger = logging.getLogger("purplejack")
 from settings import TOKEN, DATABASE_URL, GUILD_ID, TEST_MODE
 
 from core.database import (
-    init_db, init_bichos_tables,
+    init_db, init_bichos_tables, get_user, load_vieja_config,
     get_bichos_catalog, get_bichos_item_catalog,
     load_items_to_cache, load_cargos_to_cache,
     load_balance_index, load_member_names, remember_member_name, load_christmas_gift_balances,
@@ -249,7 +249,7 @@ async def load_modules():
         "modules.Empleos", "modules.collect", "modules.dados",
         "modules.duels", "modules.golpear", "modules.carrera",
         "modules.memo", "modules.blackjack", "modules.player_panels",
-        "modules.player_commands", "modules.bichos",
+        "modules.player_commands", "modules.bichos", "modules.tic_tac_toe",
     ):
         await _startup_step(f"Extensión {extension}", bot.load_extension(extension))
 
@@ -628,6 +628,9 @@ async def log_retention_worker():
 
 
 async def shutdown():
+    tic_tac_toe = bot.get_cog("TicTacToe")
+    if tic_tac_toe is not None:
+        await tic_tac_toe.cancel_active()
     logger.warning("Apagando bot — flusheando caché a DB...")
     await cache.flush_to_db()
     # ── Persistir cooldowns de collect pendientes en cache ──
@@ -738,6 +741,8 @@ async def on_ready():
     if not slash_sync_done:
         try:
             published_names = await sync_slash_commands(bot)
+            await get_user(bot.user.id)
+            cache.set_member_name(bot.user.id, bot.user.display_name)
             slash_sync_done = True
         except Exception:
             logger.exception(
@@ -816,6 +821,7 @@ def run_bot():
         _register_shutdown_signal(loop)
 
         await _startup_step("PostgreSQL y esquema", init_db())
+        await _startup_step("Configuración de 3 en Raya", load_vieja_config())
         gift_balances = await _startup_step("Caché de regalos", load_christmas_gift_balances())
         christmas_gift_cache_loaded = True
         logger.info("Saldos de regalos en RAM: %s usuario(s).", gift_balances)

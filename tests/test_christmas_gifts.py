@@ -54,14 +54,14 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[4600, None, 4600, None]), execute=AsyncMock())
         with patch.object(database, "_transfer_christmas_gifts", new=AsyncMock(
             side_effect=[(3, 4), (1, 6), None],
-        )) as transfer, patch("core.christmas_rules.random.randint", side_effect=[5, 10, 8]) as roll:
+        )) as transfer, patch("core.christmas_rules.random.randint", side_effect=[5, 30, 8]) as roll:
             self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4599), ("cooldown", None, 0))
             transfer.assert_not_awaited()
             self.assertEqual(await database._steal_grinch_gifts(conn, 8, 1, 4599), ("stolen", (3, 4), 5))
-            self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4600), ("stolen", (1, 6), 10))
+            self.assertEqual(await database._steal_grinch_gifts(conn, 4, 1, 4600), ("stolen", (1, 6), 30))
             self.assertEqual(await database._steal_grinch_gifts(conn, 9, 1, 4600), ("insufficient", None, 0))
-        self.assertEqual([call.args for call in roll.call_args_list], [(5, 10)] * 3)
-        self.assertEqual([call.args[1:] for call in transfer.await_args_list], [(8, 1, 5), (4, 1, 10), (9, 1, 8)])
+        self.assertEqual([call.args for call in roll.call_args_list], [(5, 30)] * 3)
+        self.assertEqual([call.args[1:] for call in transfer.await_args_list], [(8, 1, 5), (4, 1, 30), (9, 1, 8)])
         self.assertEqual([call.args[1:] for call in conn.fetchval.await_args_list],
                          [(1, 4), (1, 8), (1, 4), (1, 9)])
         self.assertEqual([call.args[1:] for call in conn.execute.await_args_list],
@@ -138,10 +138,10 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gift_send_persists_fee_limits_and_outbox_before_updating_ram(self):
         for prior, bank, balances, expected in (
-            ([], 10_000, (0, 23), "ok"),
-            ([{"target_id": 2, "request_id": "old"}], 100_000, (0, 23), "already_sent"),
-            ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4)], 100_000, (0, 23), "daily_limit"),
-            ([], 9_999, (0, 23), "bank"),
+            ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4)], 10_000, (0, 103), "ok"),
+            ([{"target_id": 2, "request_id": "old"}], 100_000, (0, 103), "already_sent"),
+            ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4, 5)], 100_000, (0, 103), "daily_limit"),
+            ([], 9_999, (0, 103), "bank"),
             ([], 10_000, None, "gifts"),
         ):
             with self.subTest(expected=expected):
@@ -153,13 +153,13 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
                 sender = {"bank": bank}
                 with patch.object(database, "pool", pool), patch.object(database, "get_user", new=AsyncMock()), \
                      patch.object(cache, "get_cached", return_value=sender), \
-                     patch.object(cache, "_christmas_gift_balances", {1: 20, 2: 3}), \
+                     patch.object(cache, "_christmas_gift_balances", {1: 100, 2: 3}), \
                      patch.object(database, "_transfer_christmas_gifts", new=AsyncMock(return_value=balances)) as transfer:
-                    self.assertEqual(await database.send_christmas_gifts(1, 2, 20, "req", 99), expected)
+                    self.assertEqual(await database.send_christmas_gifts(1, 2, 100, "req", 99), expected)
                     if expected == "ok":
-                        transfer.assert_awaited_once_with(conn, 1, 2, 20)
+                        transfer.assert_awaited_once_with(conn, 1, 2, 100)
                         self.assertEqual(sender["bank"], 0)
-                        self.assertEqual(cache.get_christmas_gift_balance(2), 23)
+                        self.assertEqual(cache.get_christmas_gift_balance(2), 103)
                         self.assertIn("item_use_log_outbox", conn.execute.await_args.args[0])
                         self.assertIn("<@2>", conn.execute.await_args.args[-2])
                     else:
@@ -171,7 +171,7 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(id=123, user=SimpleNamespace(id=1),
                                       response=SimpleNamespace(send_message=AsyncMock()))
         member = SimpleNamespace(id=2, bot=False, mention="<@2>")
-        await PlayerCommands.regalar.callback(PlayerCommands(None), interaction, member, 50)
+        await PlayerCommands.regalar.callback(PlayerCommands(None), interaction, member, 300)
         sent = interaction.response.send_message.await_args
         self.assertIn("15.000", sent.args[0])
         self.assertTrue(sent.kwargs["ephemeral"])
@@ -180,15 +180,15 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([child.style.value for child in view.children], [3, 4])
         choice = next(p for p in PlayerCommands.regalar.parameters if p.name == "cantidad")
         self.assertEqual([(value.value, value.name) for value in choice.choices], [
-            (20, "20 🎁 · 10k PurpleCoins"), (50, "50 🎁 · 15k PurpleCoins"),
-            (100, "100 🎁 · 30k PurpleCoins"),
+            (100, "100 🎁 · 10k PurpleCoins"), (300, "300 🎁 · 15k PurpleCoins"),
+            (500, "500 🎁 · 30k PurpleCoins"),
         ])
         click = SimpleNamespace(guild_id=99, response=SimpleNamespace(defer=AsyncMock()),
                                 edit_original_response=AsyncMock())
         with patch("modules.player_commands.send_christmas_gifts", new=AsyncMock(return_value="already_sent")) as send:
             await view.confirm.callback(click)
             await view.confirm.callback(click)
-        send.assert_awaited_once_with(1, 2, 50, "123", 99)
+        send.assert_awaited_once_with(1, 2, 300, "123", 99)
         self.assertEqual(click.edit_original_response.await_args.kwargs["content"],
                          "Ya enviaste regalos a este usuario hoy")
 

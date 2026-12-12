@@ -12,6 +12,9 @@ STAFF_ROLE = "Equipo de Eventos"
 COORDINADOR_ROLE = "Coordinador-ES"
 STAFF_ROLE_ID = 1241815781453594678       # Equipo de Eventos
 COORDINADOR_ROLE_ID = 1464644504903614629  # Coordinador-ES
+VIEJA_WAGER_LIMIT = 1_073_741_823
+VIEJA_UNAVAILABLE = "3 en Raya no esta disponible por el momento..."
+vieja_config = {"active": True, "cooldown_seconds": 0, "max_bet": VIEJA_WAGER_LIMIT}
 PLAYER_COMMAND_ROLE_ID = 1527103455313793136
 
 # ── CANALES E IDs ──────────────────────────────────────

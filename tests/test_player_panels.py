@@ -52,12 +52,12 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(SimplePanel(1, "consultar").to_components()[0]["accent_color"], 0xED4245)
         self.assertEqual(SimplePanel(1, "trabajar").to_components()[0]["accent_color"], 0xED4245)
 
-    def test_jugar_has_four_green_buttons(self):
+    def test_jugar_has_five_green_buttons(self):
         game = GamePanel(1, 100, None)
         game.build()
         buttons = [button for row in game.to_components()[0]["components"]
                    if row["type"] == 1 for button in row["components"]]
-        self.assertEqual([button["style"] for button in buttons], [3] * 4)
+        self.assertEqual([button["style"] for button in buttons], [3] * 5)
 
     def test_consultar_buttons_are_green_and_trabajar_buttons_stay_gray(self):
         for kind, style in (("consultar", 3), ("trabajar", 2)):
@@ -115,7 +115,7 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
             await game.refresh()
         container = game.children[0]
         rows = [child for child in container.children if child.__class__.__name__ == "ActionRow"]
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 5)
         self.assertTrue(all(len(row.children) == 1 for row in rows))
         self.assertTrue(all(row.children[0].disabled for row in rows))
         self.assertFalse(any("🔔" in row.children[0].label for row in rows))

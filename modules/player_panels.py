@@ -10,8 +10,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from core.config import COIN
-from core.database import get_command_cooldown, get_game_cooldown
+from core.config import COIN, VIEJA_UNAVAILABLE, vieja_config
+from core.database import TIC_TAC_TOE_GAME, get_command_cooldown, get_game_cooldown
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +20,7 @@ GAMES = {
     "dados": ("🎲 Dados", "Dados", "dados"),
     "bj": ("🃏 Blackjack", "Blackjack", "blackjack"),
     "memo": ("🧠 Memo", "Memo", "memo"),
+    TIC_TAC_TOE_GAME: ("3 en Raya", "TicTacToe", "tres_en_raya"),
 }
 _open_game_panels: dict[int, set["GamePanel"]] = {}
 
@@ -195,6 +196,8 @@ class GameButton(discord.ui.Button):
         view: GamePanel = self.view
         if not await _owned(view, interaction):
             return
+        if self.game == TIC_TAC_TOE_GAME and not vieja_config["active"]:
+            return await interaction.response.send_message(VIEJA_UNAVAILABLE, ephemeral=True)
         if self.game == "ruleta":
             await interaction.response.defer(ephemeral=True)
             options = RouletteOptions(view)

@@ -9,10 +9,13 @@ import asyncpg
 from settings import DATABASE_URL
 from core import cache
 from core.christmas_rules import (
-    GIFT_FEES, GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS, christmas_drop_active, gift_reward, roll_grinch_gifts,
+    GIFT_DAILY_RECIPIENT_LIMIT, GIFT_FEES, GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS,
+    christmas_drop_active, gift_reward, roll_grinch_gifts,
 )
 from core.config import (
     BRT,
+    VIEJA_WAGER_LIMIT,
+    vieja_config,
     FAILED_ITEM_LOG_RETENTION_SECONDS,
     GOLPEAR_CHANNEL_ID,
     GOLPEAR_MAX_TIME,
@@ -873,7 +876,7 @@ async def send_christmas_gifts(sender_id: int, target_id: int, amount: int,
                 """, sender_id, day, request_id)
                 if any(row["request_id"] == request_id or row["target_id"] == target_id for row in sent):
                     return "already_sent"
-                if len(sent) >= 2:
+                if len(sent) >= GIFT_DAILY_RECIPIENT_LIMIT:
                     return "daily_limit"
                 if bank < fee:
                     return "bank"
@@ -1297,6 +1300,13 @@ async def init_db():
         )
 
         await conn.execute("""
+        CREATE TABLE IF NOT EXISTS vieja_settings (
+            id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+            active BOOLEAN NOT NULL DEFAULT TRUE,
+            cooldown_seconds INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_seconds >= 0),
+            max_bet INTEGER NOT NULL DEFAULT 1073741823 CHECK (max_bet BETWEEN 100 AND 1073741823)
+        );
+        INSERT INTO vieja_settings (id) VALUES (TRUE) ON CONFLICT DO NOTHING;
         CREATE TABLE IF NOT EXISTS system_toggles (
             name TEXT PRIMARY KEY,
             active BOOLEAN NOT NULL
@@ -2522,6 +2532,95 @@ async def refund_wager(wager_id: str, *, only_if_expired: bool = False):
     )
 
 
+TIC_TAC_TOE_GAME = "tres_en_raya"
+TIC_TAC_TOE_WAGER_LEASE = 75
+_vieja_config_lock = asyncio.Lock()
+
+
+async def load_vieja_config() -> None:
+    async with _vieja_config_lock, pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT active, cooldown_seconds, max_bet FROM vieja_settings WHERE id=TRUE")
+        vieja_config.update(dict(row))
+
+
+async def edit_vieja_config(cooldown_seconds: int, max_bet: int):
+    async with _vieja_config_lock, pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            UPDATE vieja_settings SET cooldown_seconds=$1, max_bet=$2 WHERE id=TRUE
+            RETURNING active, cooldown_seconds, max_bet
+        """, cooldown_seconds, max_bet)
+        vieja_config.update(dict(row))
+        return dict(row)
+
+
+async def toggle_vieja_config() -> bool:
+    async with _vieja_config_lock, pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            UPDATE vieja_settings SET active=NOT active WHERE id=TRUE
+            RETURNING active, cooldown_seconds, max_bet
+        """)
+        vieja_config.update(dict(row))
+        return row["active"]
+
+
+async def reserve_tic_tac_toe_wagers(session_id: str, players: tuple[int, int], amount: int):
+    """Retiene las dos apuestas juntas y evita partidas simultáneas incluso entre procesos."""
+    ids = sorted(set(players))
+    if len(ids) != 2 or not 100 <= amount <= VIEJA_WAGER_LIMIT:
+        return {"ok": False, "reason": "invalid_wager"}
+    async with AsyncExitStack() as stack:
+        for uid in ids:
+            await stack.enter_async_context(_get_economy_lock(uid))
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("INSERT INTO users (id) SELECT unnest($1::BIGINT[]) ON CONFLICT DO NOTHING", ids)
+                users = await conn.fetch("SELECT id, balance FROM users WHERE id=ANY($1::BIGINT[]) ORDER BY id FOR UPDATE", ids)
+                if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM wagers WHERE session_id=$1)", session_id):
+                    return {"ok": False, "reason": "duplicate_request", "user_id": players[0]}
+                busy = await conn.fetchval("""
+                    SELECT user_id FROM wagers WHERE game=$1 AND status='pending' AND user_id=ANY($2::BIGINT[])
+                    LIMIT 1
+                """, TIC_TAC_TOE_GAME, ids)
+                if busy is not None:
+                    return {"ok": False, "reason": "already_pending", "user_id": busy}
+                cooldown = await conn.fetchrow("""
+                    SELECT user_id, expira_en FROM game_cooldowns
+                    WHERE game=$1 AND user_id=ANY($2::BIGINT[]) AND expira_en>$3 LIMIT 1
+                """, TIC_TAC_TOE_GAME, ids, time.time())
+                if cooldown is not None:
+                    return {"ok": False, "reason": "cooldown", "user_id": cooldown["user_id"],
+                            "expires_at": cooldown["expira_en"]}
+                for user in users:
+                    if user["balance"] < amount:
+                        return {"ok": False, "reason": "insufficient_balance", "user_id": user["id"]}
+                now = time.time()
+                states, wagers = {}, {}
+                for uid in ids:
+                    states[uid] = await conn.fetchrow("UPDATE users SET balance=balance-$2 WHERE id=$1 RETURNING *", uid, amount)
+                    wagers[uid] = str(uuid.uuid4())
+                    await conn.execute("""
+                        INSERT INTO wagers (id, session_id, game, user_id, amount, source, track_event, created_at, expires_at)
+                        VALUES ($1,$2,$3,$4,$5,'balance',FALSE,$6,$7)
+                    """, wagers[uid], session_id, TIC_TAC_TOE_GAME, uid, amount, now, now + TIC_TAC_TOE_WAGER_LEASE)
+        for uid, state in states.items():
+            cache.set_cache(uid, state)
+    return {"ok": True, "wagers": wagers}
+
+
+async def renew_tic_tac_toe_wagers(session_id: str) -> bool:
+    async with pool.acquire() as conn:
+        now = time.time()
+        result = await conn.execute("""
+            WITH active AS (
+                SELECT id FROM wagers WHERE session_id=$1 AND game='tres_en_raya'
+                    AND status='pending' AND expires_at > $3 ORDER BY user_id, id FOR UPDATE
+            )
+            UPDATE wagers SET expires_at=GREATEST(wagers.expires_at, $2)
+            FROM active WHERE wagers.id=active.id
+        """, session_id, now + TIC_TAC_TOE_WAGER_LEASE, now)
+    return result == "UPDATE 2"
+
+
 async def refund_wager_session(session_id: str):
     result = await finalize_wager_session(session_id, refund=True)
     return result.get("count", 0) if result.get("ok") else 0
@@ -2532,6 +2631,8 @@ async def finalize_wager_session(
     payouts: dict[str, int] | None = None,
     *,
     refund: bool = False,
+    only_if_expired: bool = False,
+    game_cooldowns: dict[int, float] | None = None,
 ):
     """Liquida en una única transacción todas las apuestas pendientes de una sesión."""
     payouts = payouts or {}
@@ -2563,6 +2664,9 @@ async def finalize_wager_session(
 
         async with pool.acquire() as conn:
             async with conn.transaction():
+                tic_tac_toe = all(row["game"] == TIC_TAC_TOE_GAME for row in rows)
+                if tic_tac_toe:
+                    await conn.fetch("SELECT id FROM users WHERE id=ANY($1::BIGINT[]) ORDER BY id FOR UPDATE", user_ids)
                 locked_rows = await conn.fetch(
                     """
                     SELECT * FROM wagers
@@ -2573,6 +2677,12 @@ async def finalize_wager_session(
                     session_id,
                 )
                 if not locked_rows:
+                    return {"ok": False, "reason": "not_pending", "count": 0}
+                if only_if_expired and any(row["expires_at"] > time.time() for row in locked_rows):
+                    return {"ok": False, "reason": "not_expired", "count": 0}
+                if tic_tac_toe and not refund and (
+                    len(locked_rows) != 2 or any(row["expires_at"] <= time.time() for row in locked_rows)
+                ):
                     return {"ok": False, "reason": "not_pending", "count": 0}
 
                 for wager in locked_rows:
@@ -2608,6 +2718,17 @@ async def finalize_wager_session(
                     settlements.append((dict(wager), payout, status))
 
                 for user_id, state in states.items():
+                    if tic_tac_toe:
+                        payout = sum(payout for wager, payout, _ in settlements if wager["user_id"] == user_id)
+                        states[user_id] = await conn.fetchrow(
+                            "UPDATE users SET balance=balance+$2 WHERE id=$1 RETURNING *", user_id, payout,
+                        )
+                        if not refund and game_cooldowns and user_id in game_cooldowns:
+                            await conn.execute("""
+                                INSERT INTO game_cooldowns (user_id, game, expira_en) VALUES ($1,$2,$3)
+                                ON CONFLICT (user_id, game) DO UPDATE SET expira_en=EXCLUDED.expira_en
+                            """, user_id, TIC_TAC_TOE_GAME, game_cooldowns[user_id])
+                        continue
                     await conn.execute(
                         """
                         UPDATE users SET balance=$1, bank=$2,
@@ -2620,6 +2741,11 @@ async def finalize_wager_session(
                         state["cooldown_crime"],
                         user_id,
                     )
+
+        if tic_tac_toe:
+            for uid, state in states.items():
+                cache.set_cache(uid, state)
+            return {"ok": True, "count": len(settlements)}
 
         for wager, payout, status in settlements:
             if payout:
@@ -2640,8 +2766,9 @@ async def finalize_wager_session(
     return {"ok": True, "count": len(settlements)}
 
 
-async def settle_wager_session(session_id: str, payouts: dict[str, int]):
-    return await finalize_wager_session(session_id, payouts)
+async def settle_wager_session(session_id: str, payouts: dict[str, int], *,
+                               game_cooldowns: dict[int, float] | None = None):
+    return await finalize_wager_session(session_id, payouts, game_cooldowns=game_cooldowns)
 
 
 async def recover_pending_wagers():
@@ -2654,7 +2781,7 @@ async def recover_pending_wagers():
     async with pool.acquire() as conn:
         wager_ids = await conn.fetch(
             """
-            SELECT id FROM wagers
+            SELECT id, game, session_id FROM wagers
             WHERE status='pending' AND expires_at <= $1
             ORDER BY expires_at
             """,
@@ -2662,7 +2789,15 @@ async def recover_pending_wagers():
         )
 
     recovered = 0
+    checked_sessions = set()
     for row in wager_ids:
+        if row["game"] == TIC_TAC_TOE_GAME:
+            session_id = row["session_id"]
+            if session_id not in checked_sessions:
+                checked_sessions.add(session_id)
+                result = await finalize_wager_session(session_id, refund=True, only_if_expired=True)
+                recovered += result.get("count", 0)
+            continue
         result = await refund_wager(row["id"], only_if_expired=True)
         if result.get("ok"):
             recovered += 1

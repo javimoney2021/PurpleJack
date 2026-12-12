@@ -9,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from core import cache
-from core.christmas_rules import GIFT_FEES
+from core.christmas_rules import GIFT_DAILY_RECIPIENT_LIMIT, GIFT_FEES
 from core.config import COIN
 from core.database import send_christmas_gifts
 from core.rankings import get_balance_ranking
@@ -84,7 +84,7 @@ class RobTargetSelect(discord.ui.Select):
                     ephemeral=True,
                 )
                 return
-        if target.bot:
+        if target.bot and target.id != getattr(interaction.client.user, "id", None):
             await interaction.followup.send("No puedes robar a un bot.", ephemeral=True)
             return
         cog = interaction.client.get_cog("PlayerCommands")
@@ -150,7 +150,7 @@ class GiftConfirmation(discord.ui.View):
             messages = {
                 "ok": f"✅ Enviaste **{self.amount} 🎁** a <@{self.target_id}>. ¡Feliz Navidad! 🎄",
                 "already_sent": "Ya enviaste regalos a este usuario hoy",
-                "daily_limit": "Ya enviaste regalos a dos miembros distintos hoy.",
+                "daily_limit": f"Ya enviaste regalos a {GIFT_DAILY_RECIPIENT_LIMIT} miembros distintos hoy.",
                 "bank": "No tienes suficientes PurpleCoins en el banco.",
                 "gifts": "No tienes suficientes regalos para este envío.",
             }
@@ -215,7 +215,7 @@ class PlayerCommands(commands.Cog):
         if usuario.bot or usuario.id == interaction.user.id:
             return await interaction.response.send_message("Solo puedes regalar a otro miembro que no sea bot.", ephemeral=True)
         if cantidad not in GIFT_FEES:
-            return await interaction.response.send_message("Elige 20, 50 o 100 regalos.", ephemeral=True)
+            return await interaction.response.send_message("Elige 100, 300 o 500 regalos.", ephemeral=True)
         fee = f"{GIFT_FEES[cantidad]:,}".replace(",", ".")
         await interaction.response.send_message(
             f"Enviarás **{cantidad} 🎁** de tu saldo a {usuario.mention}. "
