@@ -18,6 +18,10 @@ COORDINATOR_ONLY_DURING_DEVELOPMENT = True
 JOIN_SECONDS = 10
 TURN_SECONDS = 30
 BOT_THINK_SECONDS = 2
+THUMBNAIL_URL = (
+    "https://pub-a09b3609b6b34dfab5c7aa7742cd1a8a.r2.dev/"
+    "Purple%20jack%20Harcode/Vieja.png"
+)
 LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7),
          (2, 5, 8), (0, 4, 8), (2, 4, 6))
 SYMBOLS = ("⬛", "❌", "🔵")
@@ -109,7 +113,8 @@ class Match:
         self.intro = ""
 
     def embed(self, description):
-        return discord.Embed(title="🎮 3 en Raya", description=description, color=discord.Color.purple())
+        embed = discord.Embed(title="🎮 3 en Raya", description=description, color=discord.Color.purple())
+        return embed.set_thumbnail(url=THUMBNAIL_URL)
 
     async def open(self, ctx):
         self.view = Lobby(self)
@@ -257,8 +262,10 @@ class Match:
             text = f"🤝 Empate. Ambos recuperan **{self.bet:,}** {COIN}."
         else:
             user = self.players[winner]
+            loser = self.players[3 - winner]
             payouts = {self.wagers[user.id]: self.bet * 2}
-            text = f"🏆 {user.mention} ganó **{self.bet * 2:,}** {COIN} del pozo."
+            text = (f"🏆 ¡Felicidades {user.mention}! Has vencido a {loser.mention} "
+                    f"y ganas el pozo de **{self.bet * 2:,}** {COIN}.")
             if inactivity:
                 text += " El rival perdió por inactividad."
         cooldown_seconds = vieja_config["cooldown_seconds"]
@@ -269,7 +276,7 @@ class Match:
         if not result["ok"]:
             await self.cancel("La partida ya no está activa.")
             return
-        await self.finish(f"{self.player_lines()}\n{text}", line, cooldowns=cooldowns)
+        await self.finish(text, line, cooldowns=cooldowns)
 
     async def finish(self, text, line=(), *, cooldowns=None):
         self.done = True

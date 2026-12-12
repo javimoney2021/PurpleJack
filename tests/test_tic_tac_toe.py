@@ -42,6 +42,9 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ttt.choose_bot_move((1, 1, 0, 2, 0, 0, 0, 0, 0), 2), 2)
         self.assertEqual(ttt._minimax((0,) * 9, 1), 0)
 
+    def test_shared_embed_includes_thumbnail(self):
+        self.assertEqual(self.match.embed("Convocatoria").thumbnail.url, ttt.THUMBNAIL_URL)
+
     async def test_coordinator_gate_is_private(self):
         self.cog.active.clear()
         ctx = SimpleNamespace(author=self.owner, interaction=SimpleNamespace(followup=SimpleNamespace(send=AsyncMock())))
@@ -103,6 +106,7 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         board = self.match.message.edit.await_args.kwargs["view"]
         self.assertEqual([cell.row for cell in board.children], [0]*3 + [1]*3 + [2]*3)
         self.assertIn("ha entrado al 3 en Raya", self.match.message.edit.await_args.kwargs["embed"].description)
+        self.assertEqual(self.match.message.edit.await_args.kwargs["embed"].thumbnail.url, ttt.THUMBNAIL_URL)
         self.assertEqual(set(self.cog.active), {1, 2})
 
     async def test_bot_without_balance_ends_without_settlement(self):
@@ -128,6 +132,9 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
              patch.object(ttt, "settle_wager_session", new=AsyncMock(return_value={"ok": True})) as pay:
             await asyncio.gather(self.match.click(click, 2, 0), self.match.click(click, 2, 0))
         pay.assert_awaited_once_with("test-session", {"a": 1000})
+        self.assertEqual(self.match.message.edit.await_args.kwargs["embed"].description,
+                         f"🏆 ¡Felicidades <@1>! Has vencido a <@2> y ganas el pozo de **1,000** {ttt.COIN}.")
+        self.assertEqual(self.match.message.edit.await_args.kwargs["embed"].thumbnail.url, ttt.THUMBNAIL_URL)
         board = self.match.message.edit.await_args.kwargs["view"]
         self.assertTrue(all(cell.disabled for cell in board.children))
         self.assertEqual([cell.index for cell in board.children if cell.style.value == 3], [0, 1, 2])
