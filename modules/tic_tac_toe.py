@@ -16,7 +16,7 @@ from core.database import (
 
 logger = logging.getLogger(__name__)
 JOIN_SECONDS = 10
-TURN_SECONDS = 30
+TURN_SECONDS = 10
 BOT_THINK_SECONDS = 2
 THUMBNAIL_URL = (
     "https://pub-a09b3609b6b34dfab5c7aa7742cd1a8a.r2.dev/"
@@ -24,7 +24,7 @@ THUMBNAIL_URL = (
 )
 LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7),
          (2, 5, 8), (0, 4, 8), (2, 4, 6))
-SYMBOLS = ("⬛", "❌", "🔵")
+SYMBOLS = ("▫️", "❌", "🔵")
 NO_MENTIONS = discord.AllowedMentions.none()
 
 
@@ -68,8 +68,10 @@ def choose_bot_move(board, mark):
 
 class Square(discord.ui.Button):
     def __init__(self, index, mark, *, finished=False, green=False):
-        super().__init__(row=index // 3, emoji=SYMBOLS[mark], disabled=finished or bool(mark),
-                         style=discord.ButtonStyle.success if green else discord.ButtonStyle.secondary)
+        disabled = finished or bool(mark)
+        style = (discord.ButtonStyle.success if green else
+                 discord.ButtonStyle.secondary if disabled else discord.ButtonStyle.primary)
+        super().__init__(row=index // 3, emoji=SYMBOLS[mark], disabled=disabled, style=style)
         self.index = index
 
     async def callback(self, interaction):
@@ -113,7 +115,7 @@ class Match:
         self.intro = ""
 
     def embed(self, description):
-        embed = discord.Embed(title="🎮 3 en Raya", description=description, color=discord.Color.purple())
+        embed = discord.Embed(title="🎮 3 en Raya", description=description, color=discord.Color.gold())
         return embed.set_thumbnail(url=THUMBNAIL_URL)
 
     async def open(self, ctx):
@@ -203,8 +205,9 @@ class Match:
         self.cancel_timer()
         self.version += 1
         current = self.players[self.turn]
+        nick = discord.utils.escape_markdown(discord.utils.escape_mentions(current.display_name))
         await self.replace_view(self.embed(
-            f"{self.intro}{self.player_lines()}\n**Turno:** {current.mention} · 30 segundos\n"
+            f"{self.intro}{self.player_lines()}\n**Turno:** {nick}\n"
             f"**Pozo:** {self.bet * 2:,} {COIN}"
         ), Board(self))
         self.intro = ""

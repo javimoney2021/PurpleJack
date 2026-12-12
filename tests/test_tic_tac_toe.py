@@ -13,7 +13,7 @@ from modules import tic_tac_toe as ttt
 
 
 def member(uid, *, bot=False, roles=()):
-    return SimpleNamespace(id=uid, mention=f"<@{uid}>", bot=bot, roles=roles)
+    return SimpleNamespace(id=uid, mention=f"<@{uid}>", display_name=f"Jugador {uid}", bot=bot, roles=roles)
 
 
 class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
@@ -44,6 +44,13 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_shared_embed_includes_thumbnail(self):
         self.assertEqual(self.match.embed("Convocatoria").thumbnail.url, ttt.THUMBNAIL_URL)
+
+    def test_available_cells_are_blue_and_occupied_cells_are_gray(self):
+        self.match.board = (1, 0, 0, 0, 2, 0, 0, 0, 0)
+        for cell in ttt.Board(self.match).children:
+            occupied = cell.index in {0, 4}
+            self.assertEqual(cell.disabled, occupied)
+            self.assertEqual(cell.style.value, 2 if occupied else 1)
 
     async def test_player_without_coordinator_role_can_open_match(self):
         self.cog.active.clear()
@@ -182,6 +189,14 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([call.args[1:] for call in credit.await_args_list], list(expected.items()))
                 self.assertEqual([call.args for call in sync.call_args_list], list(expected.items()))
 
+    async def test_human_turn_has_ten_second_limit(self):
+        self.match.players = {1: self.owner, 2: self.jack}
+        self.match.turn = 1
+        with patch.object(self.match, "on_clock", new=AsyncMock()) as clock:
+            await self.match.show_turn()
+            await self.match.timer
+        clock.assert_awaited_once_with(1, 10, False)
+
     async def test_bot_gets_internal_two_second_delay(self):
         self.match.players = {1: self.owner, 2: self.jack}
         self.match.turn = 2
@@ -189,7 +204,9 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
             await self.match.show_turn()
             await self.match.timer
         clock.assert_awaited_once_with(1, 2, True)
-        self.assertNotIn("2 segundos", self.match.message.edit.await_args.kwargs["embed"].description)
+        description = self.match.message.edit.await_args.kwargs["embed"].description
+        self.assertIn("**Turno:** Jugador 9", description.splitlines())
+        self.assertNotIn("segundos", description)
 
     async def test_database_checks_both_balances_before_debiting(self):
         conn, pool = MagicMock(), MagicMock()
