@@ -115,7 +115,7 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
                 pool, conn = MagicMock(), MagicMock()
                 pool.acquire.return_value.__aenter__.return_value = conn
                 conn.fetchrow = AsyncMock(side_effect=[{"user_id": 42}, {
-                    "game": game, "amount": 100, "source": "balance",
+                    "game": game, "amount": 100, "source": "balance", "expires_at": float("inf"),
                     "status": "pending" if pending else "settled",
                 }])
                 conn.execute = AsyncMock()

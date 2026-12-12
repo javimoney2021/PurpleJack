@@ -8,7 +8,7 @@ from core.christmas_rules import gift_notice
 from core.database import (
     get_user,
     get_command_cooldown,
-    set_command_cooldown,
+    renew_memo_wager,
     reserve_wager,
     settle_wager,
     lose_wager,
@@ -21,6 +21,9 @@ logger = logging.getLogger("purplejack.memo")
 
 # ── CONFIG ─────────────────────────────────────────────
 MAX_INTENTOS  = 6
+MEMO_IDLE_SECONDS = 120
+MEMO_WAGER_LEASE_SECONDS = 180
+MEMO_RENEW_EVERY_SECONDS = 30
 AUTO_DELETE   = 80
 HIDDEN_EMOJI  = "🟦"
 EMOJIS_PARES  = ["🎲", "🍪", "🍇", "🔪", "💎", "🍼", "👑", "🚀"]
@@ -41,7 +44,7 @@ class MemoView(discord.ui.View):
         tablero: list[str],
         wager_id: str,
     ):
-        super().__init__(timeout=120)
+        super().__init__(timeout=MEMO_IDLE_SECONDS)
         self.author        = author
         self.monto         = monto
         self.tablero       = tablero          # 16 emojis en orden
@@ -55,12 +58,16 @@ class MemoView(discord.ui.View):
         self.wager_id      = wager_id
         self._terminado    = False
         self._wager_finalizada = False
+        self._last_wager_renewal = time.monotonic()
         # Serializa clics simultáneos del mismo tablero (doble pulsación,
         # varias pestañas o latencia de Discord).
         self._interaction_lock = asyncio.Lock()
         self._build_buttons()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author.id:
+            await self._responder(interaction, "❌ Este tablero no es tuyo.")
+            return False
         from bot import check_restricted_interaction
         return await check_restricted_interaction(interaction)
 
@@ -68,10 +75,13 @@ class MemoView(discord.ui.View):
         self.clear_items()
         for i in range(16):
             fila  = i // 4
-            label = self.tablero[i] if self.revelado[i] else HIDDEN_EMOJI
+            selected = i in self.seleccion
+            label = self.tablero[i] if self.revelado[i] or selected else HIDDEN_EMOJI
             btn   = discord.ui.Button(
                 label=label,
-                style=discord.ButtonStyle.secondary if not self.revelado[i] else discord.ButtonStyle.success,
+                style=(discord.ButtonStyle.success if self.revelado[i] else
+                       discord.ButtonStyle.primary if selected else discord.ButtonStyle.secondary),
+                disabled=self.revelado[i] or selected,
                 row=fila,
                 custom_id=f"memo_{i}"
             )
@@ -119,12 +129,36 @@ class MemoView(discord.ui.View):
         except (discord.HTTPException, discord.NotFound):
             pass
 
-    async def _start_cooldown(self):
-        """Inicia el CD solo tras liquidar una victoria o derrota."""
-        expira_en = time.time() + memo_config["cooldown"]
-        await set_command_cooldown("user", self.author.id, "memo", expira_en)
-        _memo_cooldowns[self.author.id] = expira_en
-        return expira_en
+    async def _refresh_game_panel(self, expires_at=0):
+        from modules.player_panels import notify_game_finished
+
+        try:
+            await notify_game_finished(self.author.id, "memo", expires_at)
+        except Exception:
+            logger.exception("No se pudo refrescar /jugar tras Memo %s", self.wager_id)
+
+    async def _finish_result(self, interaction, settlement, estado, thumbnail):
+        if not settlement.get("ok"):
+            raise RuntimeError(f"No se pudo liquidar Memo: {settlement.get('reason')}")
+        self._wager_finalizada = True
+        expires_at = settlement.get("memo_cooldown") or 0
+        if expires_at:
+            _memo_cooldowns[self.author.id] = expires_at
+        self.seleccion = []
+        self._build_buttons()
+        self._deshabilitar_todo()
+        self.stop()
+        try:
+            await self._editar_tablero(interaction, embed=self._build_embed(
+                estado=estado + gift_notice("memo", settlement.get("gifts", 0)), thumbnail_url=thumbnail,
+            ))
+        finally:
+            _active_memo.discard(self.author.id)
+            asyncio.create_task(self._programar_eliminacion())
+            if expires_at:
+                asyncio.create_task(send_game_reminder_prompt(interaction, self.author.id, "memo", expires_at))
+            else:
+                await self._refresh_game_panel()
 
     def _make_callback(self, idx: int):
         async def callback(interaction: discord.Interaction):
@@ -152,17 +186,17 @@ class MemoView(discord.ui.View):
                 if idx in self.seleccion:
                     return await self._responder(interaction, "❌ Ya seleccionaste esta casilla.")
 
+                now = time.monotonic()
+                if now - self._last_wager_renewal >= MEMO_RENEW_EVERY_SECONDS:
+                    if not await renew_memo_wager(self.wager_id, MEMO_WAGER_LEASE_SECONDS):
+                        raise RuntimeError("La reserva de Memo ya no está activa")
+                    self._last_wager_renewal = now
                 self.bloqueado = True
                 self.seleccion.append(idx)
-                self._build_buttons()
-                for item in self.children:
-                    cid = int(item.custom_id.split("_")[1])
-                    if cid in self.seleccion:
-                        item.label = self.tablero[cid]
-                        item.style = discord.ButtonStyle.primary
-                await self._editar_tablero(interaction, embed=self._build_embed())
 
                 if len(self.seleccion) != 2:
+                    self._build_buttons()
+                    await self._editar_tablero(interaction, embed=self._build_embed())
                     self.bloqueado = False
                     return
 
@@ -175,42 +209,18 @@ class MemoView(discord.ui.View):
                     if self.racha >= 3 and self.racha % 3 == 0 and self.intentos_fail > 0:
                         self.intentos_fail -= 1
                     self.seleccion = []
-                    self._build_buttons()
-
                     if self.pares_ok == 8:
                         self._terminado = True
                         self.bloqueado = True
                         recompensa_total = self.monto * 3
                         ganancia_neta = self.monto * 2
-                        settlement = await settle_wager(self.wager_id, recompensa_total)
-                        if not settlement.get("ok"):
-                            raise RuntimeError(f"No se pudo liquidar Memo: {settlement.get('reason')}")
-                        self._wager_finalizada = True
-                        expires_at = None
-                        try:
-                            expires_at = await self._start_cooldown()
-                        except Exception:
-                            logger.exception("Memo %s terminó sin poder guardar el cooldown.", self.wager_id)
-                        embed = self._build_embed(
-                            estado=(
-                                f"🏆 ¡Ganaste! Recibes **+{recompensa_total}** {COIN} en total "
-                                f"({ganancia_neta} de ganancia)."
-                                + gift_notice("memo", settlement.get("gifts", 0))
-                            ),
-                            thumbnail_url=MEMO_WIN_THUMBNAIL,
-                        )
-                        self.stop()
-                        self._deshabilitar_todo()
-                        _active_memo.discard(self.author.id)
-                        await self._editar_tablero(interaction, embed=embed)
-                        asyncio.create_task(self._programar_eliminacion())
-                        if expires_at is not None:
-                            await send_game_reminder_prompt(
-                                interaction, self.author.id, "memo", expires_at,
-                            )
+                        await self._finish_result(interaction, await settle_wager(self.wager_id, recompensa_total),
+                                                  f"🏆 ¡Ganaste! Recibes **+{recompensa_total}** {COIN} en total "
+                                                  f"({ganancia_neta} de ganancia).", MEMO_WIN_THUMBNAIL)
                         return
 
                     self.bloqueado = False
+                    self._build_buttons()
                     await self._editar_tablero(interaction, embed=self._build_embed())
                     return
 
@@ -219,35 +229,16 @@ class MemoView(discord.ui.View):
                 intentos_restantes = MAX_INTENTOS - self.intentos_fail
                 if intentos_restantes <= 0:
                     self._terminado = True
-                    settlement = await lose_wager(self.wager_id)
-                    if not settlement.get("ok"):
-                        raise RuntimeError(f"No se pudo liquidar Memo: {settlement.get('reason')}")
-                    self._wager_finalizada = True
-                    expires_at = None
-                    try:
-                        expires_at = await self._start_cooldown()
-                    except Exception:
-                        logger.exception("Memo %s terminó sin poder guardar el cooldown.", self.wager_id)
                     self.revelado = [True] * 16
-                    self._build_buttons()
-                    self._deshabilitar_todo()
-                    embed = self._build_embed(
-                        estado=f"💀 ¡Perdiste! Se descuentan **-{self.monto}** {COIN}"
-                               + gift_notice("memo", settlement.get("gifts", 0)),
-                        thumbnail_url=MEMO_LOSS_THUMBNAIL,
-                    )
-                    self.stop()
-                    _active_memo.discard(self.author.id)
-                    await self._editar_tablero(interaction, embed=embed)
-                    asyncio.create_task(self._programar_eliminacion())
-                    if expires_at is not None:
-                        await send_game_reminder_prompt(
-                            interaction, self.author.id, "memo", expires_at,
-                        )
+                    await self._finish_result(interaction, await lose_wager(self.wager_id),
+                                              f"💀 ¡Perdiste! Perdiste tu apuesta de **{self.monto}** {COIN}.",
+                                              MEMO_LOSS_THUMBNAIL)
                     return
 
                 # Las dos incorrectas quedan visibles brevemente y el lock
                 # bloquea cualquier clic concurrente durante esa transición.
+                self._build_buttons()
+                await self._editar_tablero(interaction, embed=self._build_embed())
                 await asyncio.sleep(1.5)
                 self.seleccion = []
                 self.bloqueado = False
@@ -262,7 +253,7 @@ class MemoView(discord.ui.View):
 
         desc = (
             f"**Pares encontrados:** {self.pares_ok}/8\n"
-            f"**Intentos fallidos:** {corazones}\n\n"
+            f"**Vidas:** {corazones}\n\n"
         )
         if estado:
             desc += f"\n{estado}"
@@ -287,7 +278,6 @@ class MemoView(discord.ui.View):
             if self._terminado:
                 return
             self._terminado = True
-            _active_memo.discard(self.author.id)
             try:
                 reembolso = await refund_wager(self.wager_id)
                 self._wager_finalizada = bool(reembolso.get("ok"))
@@ -309,6 +299,8 @@ class MemoView(discord.ui.View):
                     asyncio.create_task(self._programar_eliminacion())
                 except (discord.HTTPException, discord.NotFound) as error:
                     logger.warning("No se pudo cerrar Memo %s por tiempo: %s", self.wager_id, error)
+            _active_memo.discard(self.author.id)
+            await self._refresh_game_panel()
 
     async def on_error(self, interaction, error, item):
         logger.error(
@@ -321,20 +313,27 @@ class MemoView(discord.ui.View):
         async with self._interaction_lock:
             if not self._terminado:
                 self._terminado = True
-            _active_memo.discard(self.author.id)
+            if self._wager_finalizada:
+                return
             self._deshabilitar_todo()
             self.stop()
-            reembolso = None
-            if not self._wager_finalizada:
+            try:
+                reembolso = await refund_wager(self.wager_id)
+                self._wager_finalizada = bool(reembolso.get("ok"))
+            except Exception:
+                logger.exception("No se pudo reembolsar Memo %s tras un error.", self.wager_id)
+            if self.message is not None:
                 try:
-                    reembolso = await refund_wager(self.wager_id)
-                    self._wager_finalizada = bool(reembolso.get("ok"))
-                except Exception:
-                    logger.exception("No se pudo reembolsar Memo %s tras un error.", self.wager_id)
+                    await self.message.edit(embed=self._build_embed(estado="⚠️ Partida cancelada por un error."), view=self)
+                    asyncio.create_task(self._programar_eliminacion())
+                except discord.HTTPException:
+                    logger.warning("No se pudo actualizar el tablero cancelado de Memo %s", self.wager_id)
+            _active_memo.discard(self.author.id)
+            await self._refresh_game_panel()
         mensaje = (
             "⚠️ La partida se canceló por un error y tu apuesta fue reembolsada."
-            if reembolso and reembolso.get("ok")
-            else "⚠️ La partida ya había sido procesada; no se realizó ningún cobro ni pago adicional."
+            if self._wager_finalizada
+            else "⚠️ Partida cancelada. Si la apuesta sigue pendiente, se reembolsará automáticamente."
         )
         try:
             await self._responder(
@@ -403,9 +402,10 @@ class Memo(commands.Cog):
             user_id,
             "memo",
             monto,
-            expires_in=180,
+            expires_in=MEMO_WAGER_LEASE_SECONDS,
             idempotency_key=f"memo:interaction:{ctx.message.id}",
             exclusive_pending=True,
+            enforce_cooldown=True,
         )
         if not wager["ok"]:
             if wager.get("reason") == "duplicate_request":
@@ -414,6 +414,8 @@ class Memo(commands.Cog):
                 return await ctx.send(
                     f"❌ {ctx.author.mention} Ya tienes una partida de Memo en curso."
                 )
+            if wager.get("reason") == "cooldown":
+                return await ctx.send(f"⏳ Podrás jugar nuevamente <t:{int(wager['expires_at'])}:R>.", delete_after=10)
             return await ctx.send(
                 f"❌ {ctx.author.mention} No tienes suficiente balance. "
                 f"Necesitas **{monto}** {COIN}."

@@ -10,6 +10,7 @@ from discord.ext import commands
 from core.christmas_rules import gift_notice
 from core.config import COIN, COORDINADOR_ROLE_ID, VIEJA_UNAVAILABLE, vieja_config
 from core.database import (
+    clear_user_game_cooldown,
     TIC_TAC_TOE_GAME, get_user, refund_wager_session, renew_tic_tac_toe_wagers,
     reserve_tic_tac_toe_wagers, settle_wager_session,
 )
@@ -172,9 +173,12 @@ class Match:
                 await self.finish("El creador ya no puede cubrir la apuesta o está en otra partida.")
                 return "La partida fue cancelada."
             if rival.id == self.bot_user.id:
-                text = (f"En estos momentos {rival.mention} no tiene saldo para jugar... Se lo robaron todo."
-                        if result["reason"] == "insufficient_balance"
-                        else "PurpleJack no está disponible para jugar en este momento.")
+                if result["reason"] == "insufficient_balance" and result.get("user_id") == rival.id:
+                    await clear_user_game_cooldown(self.owner.id, TIC_TAC_TOE_GAME)
+                    text = (f"En estos momentos {rival.mention} no tiene saldo para jugar... Se lo robaron todo.\n"
+                            "Puedes volver a intentar con otro rival sin esperar.")
+                else:
+                    text = "PurpleJack no está disponible para jugar en este momento."
                 await self.finish(text)
                 return text
             return "No puedes cubrir la apuesta o ya estás en otra partida."

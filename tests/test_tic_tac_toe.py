@@ -123,11 +123,14 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         self.match.view = ttt.Lobby(self.match)
         with patch.object(ttt, "reserve_tic_tac_toe_wagers", new=AsyncMock(return_value={
             "ok": False, "reason": "insufficient_balance", "user_id": 9,
-        })), patch.object(ttt, "settle_wager_session", new_callable=AsyncMock) as settle:
+        })), patch.object(ttt, "settle_wager_session", new_callable=AsyncMock) as settle, \
+             patch.object(ttt, "clear_user_game_cooldown", new_callable=AsyncMock) as reset:
             await self.match.on_clock(0, 0, False)
         settle.assert_not_awaited()
+        reset.assert_awaited_once_with(self.owner.id, database.TIC_TAC_TOE_GAME)
         args = self.match.message.edit.await_args.kwargs
         self.assertIn("<@9> no tiene saldo para jugar... Se lo robaron todo.", args["embed"].description)
+        self.assertIn("sin esperar", args["embed"].description)
         self.assertTrue(args["view"].children[0].disabled)
         self.assertFalse(self.cog.active)
 

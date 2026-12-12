@@ -2246,14 +2246,20 @@ async def reserve_wager(
                         }
 
                 if enforce_cooldown:
-                    cooldown_until = await conn.fetchval(
-                        """
-                        SELECT expira_en FROM game_cooldowns
-                        WHERE user_id=$1 AND game=$2
-                        """,
-                        user_id,
-                        game,
-                    )
+                    if game == "memo":
+                        cooldown_until = await conn.fetchval("""
+                            SELECT expira_en FROM command_cooldowns
+                            WHERE scope_type='user' AND scope_id=$1 AND command='memo'
+                        """, user_id)
+                    else:
+                        cooldown_until = await conn.fetchval(
+                            """
+                            SELECT expira_en FROM game_cooldowns
+                            WHERE user_id=$1 AND game=$2
+                            """,
+                            user_id,
+                            game,
+                        )
                     if cooldown_until and cooldown_until > created_at:
                         return {
                             "ok": False,
@@ -2407,6 +2413,17 @@ async def extend_wager_expiry(wager_id: str, expires_in: int = 300) -> bool:
     return result.endswith("1")
 
 
+async def renew_memo_wager(wager_id: str, expires_in: int) -> bool:
+    """Keep an active board funded without reviving an expired reservation."""
+    now = time.time()
+    async with pool.acquire() as conn:
+        result = await conn.execute("""
+            UPDATE wagers SET expires_at=GREATEST(expires_at, $2)
+            WHERE id=$1 AND game='memo' AND status='pending' AND expires_at>$3
+        """, wager_id, now + expires_in, now)
+    return result == "UPDATE 1"
+
+
 async def finalize_wager(
     wager_id: str,
     *,
@@ -2450,6 +2467,8 @@ async def finalize_wager(
                         "reason": "not_expired",
                         "expires_at": wager["expires_at"],
                     }
+                if status != "refunded" and wager.get("game") == "memo" and wager["expires_at"] <= time.time():
+                    return {"ok": False, "reason": "expired"}
 
                 source = wager["source"]
                 if source == "balance":
@@ -2483,6 +2502,16 @@ async def finalize_wager(
                     wager_id,
                 )
                 gifts = 0
+                memo_cooldown = None
+                if status != "refunded" and wager.get("game") == "memo":
+                    from core.config import memo_config
+
+                    memo_cooldown = time.time() + memo_config["cooldown"]
+                    await conn.execute("""
+                        INSERT INTO command_cooldowns (scope_type, scope_id, command, expira_en)
+                        VALUES ('user', $1, 'memo', $2)
+                        ON CONFLICT (scope_type, scope_id, command) DO UPDATE SET expira_en=EXCLUDED.expira_en
+                    """, user_id, memo_cooldown)
                 if status != "refunded" and wager.get("game") in GIFT_GAMES and christmas_drop_active():
                     outcome = "win" if payout > wager["amount"] else "loss" if payout == 0 else "push"
                     gifts = gift_reward(wager["game"], outcome)
@@ -2505,6 +2534,7 @@ async def finalize_wager(
             "payout": payout,
             "status": status,
             "gifts": gifts,
+            "memo_cooldown": memo_cooldown,
         }
 
 
@@ -4860,6 +4890,12 @@ async def clear_game_cooldowns(game):
         await conn.execute(
             "DELETE FROM game_cooldowns WHERE game=$1", game
         )
+
+
+async def clear_user_game_cooldown(user_id: int, game: str) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM game_cooldowns WHERE user_id=$1 AND game=$2", user_id, game)
+    cache.set_game_cooldown_cache(user_id, game, 0)
 
 
 # ── VETERANO CONFIG ────────────────────────────────────
