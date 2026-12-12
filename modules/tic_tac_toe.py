@@ -24,6 +24,10 @@ SYMBOLS = ("⬛", "❌", "🔵")
 NO_MENTIONS = discord.AllowedMentions.none()
 
 
+def is_coordinator(member):
+    return not member.bot and any(role.id == COORDINADOR_ROLE_ID for role in getattr(member, "roles", ()))
+
+
 def winning_line(board):
     return next((line for line in LINES if board[line[0]] and
                  board[line[0]] == board[line[1]] == board[line[2]]), ())
@@ -147,7 +151,10 @@ class Match:
         if not vieja_config["active"]:
             await self.finish(VIEJA_UNAVAILABLE)
             return VIEJA_UNAVAILABLE
-        result = await reserve_tic_tac_toe_wagers(self.session_id, (self.owner.id, rival.id), self.bet)
+        bypass_ids = tuple(user.id for user in (self.owner, rival) if is_coordinator(user))
+        result = await reserve_tic_tac_toe_wagers(
+            self.session_id, (self.owner.id, rival.id), self.bet, balance_bypass_ids=bypass_ids,
+        )
         if not result["ok"]:
             if result["reason"] == "cooldown":
                 cooldown_notice = f"3 en Raya estará disponible <t:{int(result['expires_at'])}:R>."
@@ -313,7 +320,8 @@ class TicTacToe(commands.Cog):
         owner = ctx.author
         if not vieja_config["active"]:
             return await ctx.interaction.followup.send(VIEJA_UNAVAILABLE, ephemeral=True)
-        if COORDINATOR_ONLY_DURING_DEVELOPMENT and not any(r.id == COORDINADOR_ROLE_ID for r in owner.roles):
+        coordinator = is_coordinator(owner)
+        if COORDINATOR_ONLY_DURING_DEVELOPMENT and not coordinator:
             return await ctx.interaction.followup.send("🚧 Juego en desarrollo, vuelve pronto.", ephemeral=True)
         if self.closing:
             return await ctx.interaction.followup.send("El juego no admite nuevas partidas en este momento.", ephemeral=True)
@@ -327,7 +335,7 @@ class TicTacToe(commands.Cog):
         match = Match(self, owner, bot_user, bet, f"tres-en-raya:{ctx.interaction.id}")
         self.active[owner.id] = match
         try:
-            if (await get_user(owner.id))["balance"] < bet:
+            if not coordinator and (await get_user(owner.id))["balance"] < bet:
                 self.active.pop(owner.id, None)
                 return await ctx.interaction.followup.send("No tienes saldo para cubrir la apuesta.", ephemeral=True)
             async with match.lock:

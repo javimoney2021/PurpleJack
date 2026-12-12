@@ -2563,7 +2563,8 @@ async def toggle_vieja_config() -> bool:
         return row["active"]
 
 
-async def reserve_tic_tac_toe_wagers(session_id: str, players: tuple[int, int], amount: int):
+async def reserve_tic_tac_toe_wagers(session_id: str, players: tuple[int, int], amount: int,
+                                    *, balance_bypass_ids: tuple[int, ...] = ()):
     """Retiene las dos apuestas juntas y evita partidas simultáneas incluso entre procesos."""
     ids = sorted(set(players))
     if len(ids) != 2 or not 100 <= amount <= VIEJA_WAGER_LIMIT:
@@ -2591,7 +2592,8 @@ async def reserve_tic_tac_toe_wagers(session_id: str, players: tuple[int, int], 
                     return {"ok": False, "reason": "cooldown", "user_id": cooldown["user_id"],
                             "expires_at": cooldown["expira_en"]}
                 for user in users:
-                    if user["balance"] < amount:
+                    if (user["balance"] - amount < -2_147_483_648
+                            or (user["balance"] < amount and user["id"] not in balance_bypass_ids)):
                         return {"ok": False, "reason": "insufficient_balance", "user_id": user["id"]}
                 now = time.time()
                 states, wagers = {}, {}

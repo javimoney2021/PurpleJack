@@ -98,7 +98,7 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
              patch.object(ttt, "reserve_tic_tac_toe_wagers", new=AsyncMock(return_value=result)) as reserve:
             await asyncio.gather(*(self.match.join(click) for click in clicks))
             await self.match.on_clock(0, 0, False)
-        reserve.assert_awaited_once_with("test-session", (1, 2), 500)
+        reserve.assert_awaited_once_with("test-session", (1, 2), 500, balance_bypass_ids=())
         self.match.message.edit.assert_awaited_once()
         board = self.match.message.edit.await_args.kwargs["view"]
         self.assertEqual([cell.row for cell in board.children], [0]*3 + [1]*3 + [2]*3)
@@ -173,11 +173,11 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         conn, pool = MagicMock(), MagicMock()
         pool.acquire.return_value.__aenter__.return_value = conn
         conn.fetchval = AsyncMock(side_effect=[False, None])
-        conn.fetch = AsyncMock(return_value=[{"id": 1, "balance": 750}, {"id": 9, "balance": 600}])
-        conn.fetchrow = AsyncMock(side_effect=[None, {"balance": 250}, {"balance": 100}])
+        conn.fetch = AsyncMock(return_value=[{"id": 1, "balance": 0}, {"id": 9, "balance": 600}])
+        conn.fetchrow = AsyncMock(side_effect=[None, {"balance": -500}, {"balance": 100}])
         conn.execute = AsyncMock()
         with patch.object(database, "pool", pool), patch.object(cache, "set_cache") as sync:
-            result = await database.reserve_tic_tac_toe_wagers("s", (9, 1), 500)
+            result = await database.reserve_tic_tac_toe_wagers("s", (9, 1), 500, balance_bypass_ids=(1,))
         self.assertTrue(result["ok"])
         self.assertEqual(set(result["wagers"]), {1, 9})
         conn.transaction.assert_called_once()
@@ -185,7 +185,7 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[1:6] for call in conn.execute.await_args_list[1:]], [
             (result["wagers"][uid], "s", database.TIC_TAC_TOE_GAME, uid, 500) for uid in (1, 9)
         ])
-        self.assertEqual([call.args for call in sync.call_args_list], [(1, {"balance": 250}), (9, {"balance": 100})])
+        self.assertEqual([call.args for call in sync.call_args_list], [(1, {"balance": -500}), (9, {"balance": 100})])
 
     async def test_restart_recovery_refunds_once_per_expired_session(self):
         conn, pool = MagicMock(), MagicMock()

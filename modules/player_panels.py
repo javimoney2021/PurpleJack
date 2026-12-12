@@ -20,7 +20,7 @@ GAMES = {
     "dados": ("🎲 Dados", "Dados", "dados"),
     "bj": ("🃏 Blackjack", "Blackjack", "blackjack"),
     "memo": ("🧠 Memo", "Memo", "memo"),
-    TIC_TAC_TOE_GAME: ("3 en Raya", "TicTacToe", "tres_en_raya"),
+    TIC_TAC_TOE_GAME: ("❌ 3 en Raya", "TicTacToe", "tres_en_raya"),
 }
 _open_game_panels: dict[int, set["GamePanel"]] = {}
 
