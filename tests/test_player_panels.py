@@ -21,6 +21,37 @@ from modules.player_panels import (
 
 
 class PanelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_jugar_rejects_999_and_opens_all_five_games_at_1000(self):
+        from modules.player_panels import PlayerPanels, _open_game_panels
+
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=42),
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        cog = PlayerPanels(None)
+        with patch.dict(_open_game_panels, clear=True), \
+             patch("modules.player_panels._cooldown", new=AsyncMock(return_value=0)), \
+             patch("modules.player_panels.asyncio.create_task") as schedule:
+            await PlayerPanels.jugar.callback(cog, interaction, 999)
+            interaction.response.send_message.assert_awaited_once_with(
+                f"La apuesta mínima es de 1000 {COIN}.", ephemeral=True,
+            )
+            interaction.followup.send.assert_not_awaited()
+            schedule.assert_not_called()
+
+            await PlayerPanels.jugar.callback(cog, interaction, 1000)
+            schedule.call_args.args[0].close()
+            interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+            payload = interaction.followup.send.await_args.kwargs
+            self.assertTrue(payload["ephemeral"])
+            container = payload["view"].to_components()[0]
+            self.assertIn(f"**1000** {COIN}", container["components"][0]["components"][0]["content"])
+            buttons = [button for row in container["components"] if row["type"] == 1
+                       for button in row["components"]]
+            self.assertEqual(len(buttons), 5)
+            self.assertFalse(any(button.get("disabled") for button in buttons))
+
     def test_layouts_are_components_v2(self):
         for kind in ("trabajar", "consultar"):
             panel = SimplePanel(1, kind)
@@ -860,7 +891,7 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
              patch("modules.roulette.random.choice", return_value="1"), \
              patch("modules.roulette.send_game_reminder_prompt",
                    new=AsyncMock(side_effect=lambda *args: events.append("prompt"))):
-            await Roulette.ruleta(Roulette(None), context, 100, "red")
+            await Roulette.ruleta(Roulette(None), context, 1000, "red")
         self.assertEqual(events, ["message", "settle", "cooldown", "message", "prompt"])
 
 

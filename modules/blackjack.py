@@ -9,7 +9,7 @@ from discord.ext import commands
 from core import cache
 from core.christmas_rules import gift_notice
 from core.game_reminders import send_game_reminder_prompt
-from core.config import COIN, blackjack_config
+from core.config import COIN, JUGAR_MIN_BET, blackjack_config
 from core.database import (
     refund_wager,
     reserve_wager,
@@ -511,9 +511,9 @@ class Blackjack(commands.Cog):
             return await ctx.send(
                 f"❌ {ctx.author.mention} Abre **/jugar apuesta** y selecciona **Blackjack**."
             )
-        if apuesta < 100:
+        if apuesta < JUGAR_MIN_BET:
             return await ctx.message.reply(
-                f"Apuesta minima es 100 {COIN} no querras vivir de migajas?"
+                f"La apuesta mínima es de {JUGAR_MIN_BET} {COIN}."
             )
         if apuesta > blackjack_config["max_apuesta"]:
             return await ctx.send(

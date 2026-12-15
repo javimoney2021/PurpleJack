@@ -14,7 +14,7 @@ from core.database import (
     lose_wager,
     refund_wager,
 )
-from core.config import COIN, memo_config
+from core.config import COIN, JUGAR_MIN_BET, memo_config
 from core.game_reminders import send_game_reminder_prompt
 
 logger = logging.getLogger("purplejack.memo")
@@ -374,9 +374,9 @@ class Memo(commands.Cog):
         if not memo_config["activa"]:
             return await ctx.send("🔧 El sistema de Memo está desactivado. Intenta después.")
 
-        if monto < 100:
+        if monto < JUGAR_MIN_BET:
             return await ctx.message.reply(
-                f"Apuesta minima es 100 {COIN} no querras vivir de migajas?"
+                f"La apuesta mínima es de {JUGAR_MIN_BET} {COIN}."
             )
         if user_id in _active_memo:
             return await ctx.send(

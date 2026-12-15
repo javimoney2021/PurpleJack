@@ -55,9 +55,9 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
     async def test_player_without_coordinator_role_can_open_match(self):
         self.cog.active.clear()
         ctx = SimpleNamespace(author=self.owner, interaction=SimpleNamespace(id=123, followup=SimpleNamespace(send=AsyncMock())))
-        with patch.object(ttt, "get_user", new=AsyncMock(return_value={"balance": 100})) as get_user, \
+        with patch.object(ttt, "get_user", new=AsyncMock(return_value={"balance": 1000})) as get_user, \
              patch.object(ttt.Match, "open", new_callable=AsyncMock) as open_match:
-            await self.cog.tres_en_raya(ctx, 100)
+            await self.cog.tres_en_raya(ctx, 1000)
         get_user.assert_awaited_once_with(self.owner.id)
         open_match.assert_awaited_once_with(ctx)
         self.assertIn(self.owner.id, self.cog.active)
@@ -68,11 +68,13 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         send = AsyncMock()
         ctx = SimpleNamespace(author=self.owner, interaction=SimpleNamespace(followup=SimpleNamespace(send=send)))
         with patch.dict(ttt.vieja_config, active=False):
-            await self.cog.tres_en_raya(ctx, 100)
+            await self.cog.tres_en_raya(ctx, 1000)
         send.assert_awaited_once_with(VIEJA_UNAVAILABLE, ephemeral=True)
-        with patch.dict(ttt.vieja_config, active=True, max_bet=500):
-            await self.cog.tres_en_raya(ctx, 501)
-        self.assertIn("500", send.await_args.args[0])
+        with patch.dict(ttt.vieja_config, active=True, max_bet=1500):
+            await self.cog.tres_en_raya(ctx, 999)
+            self.assertIn("1000", send.await_args.args[0])
+            await self.cog.tres_en_raya(ctx, 1501)
+        self.assertIn("1,500", send.await_args.args[0])
         self.assertFalse(self.cog.active)
 
     async def test_cooldown_is_passed_to_settlement_for_humans_only(self):
@@ -92,13 +94,13 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         staff = Staff(None)
         self.assertTrue(Staff.vieja_edit.checks and Staff.vieja_alternar.checks)
         with patch("modules.staff.edit_vieja_config", new=AsyncMock(return_value={
-            "cooldown_seconds": 1200, "max_bet": 500,
+            "cooldown_seconds": 1200, "max_bet": 1500,
         })) as edit, patch("modules.staff.toggle_vieja_config", new=AsyncMock(return_value=False)):
-            await Staff.vieja_edit.callback(staff, interaction, "20", 500)
+            await Staff.vieja_edit.callback(staff, interaction, "20", 1500)
             interaction.response.send_message.assert_awaited_once()
             edit.assert_not_awaited()
-            await Staff.vieja_edit.callback(staff, interaction, "20m", 500)
-            edit.assert_awaited_once_with(1200, 500)
+            await Staff.vieja_edit.callback(staff, interaction, "20m", 1500)
+            edit.assert_awaited_once_with(1200, 1500)
             self.assertIn("20m", interaction.edit_original_response.await_args.kwargs["content"])
             await Staff.vieja_alternar.callback(staff, interaction)
         self.assertEqual(interaction.edit_original_response.await_args.kwargs["content"], VIEJA_UNAVAILABLE)
@@ -215,11 +217,11 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         conn, pool = MagicMock(), MagicMock()
         pool.acquire.return_value.__aenter__.return_value = conn
         conn.fetchval = AsyncMock(side_effect=[False, None])
-        conn.fetch = AsyncMock(return_value=[{"id": 1, "balance": 500}, {"id": 9, "balance": 0}])
+        conn.fetch = AsyncMock(return_value=[{"id": 1, "balance": 1000}, {"id": 9, "balance": 0}])
         conn.fetchrow = AsyncMock(return_value=None)
         conn.execute = AsyncMock()
         with patch.object(database, "pool", pool):
-            result = await database.reserve_tic_tac_toe_wagers("s", (1, 9), 500)
+            result = await database.reserve_tic_tac_toe_wagers("s", (1, 9), 1000)
         self.assertEqual(result, {"ok": False, "reason": "insufficient_balance", "user_id": 9})
         self.assertEqual(conn.fetchrow.await_count, 1)
         self.assertIn("FROM game_cooldowns", conn.fetchrow.await_args.args[0])
@@ -229,19 +231,19 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         conn, pool = MagicMock(), MagicMock()
         pool.acquire.return_value.__aenter__.return_value = conn
         conn.fetchval = AsyncMock(side_effect=[False, None])
-        conn.fetch = AsyncMock(return_value=[{"id": 1, "balance": 0}, {"id": 9, "balance": 600}])
-        conn.fetchrow = AsyncMock(side_effect=[None, {"balance": -500}, {"balance": 100}])
+        conn.fetch = AsyncMock(return_value=[{"id": 1, "balance": 0}, {"id": 9, "balance": 1100}])
+        conn.fetchrow = AsyncMock(side_effect=[None, {"balance": -1000}, {"balance": 100}])
         conn.execute = AsyncMock()
         with patch.object(database, "pool", pool), patch.object(cache, "set_cache") as sync:
-            result = await database.reserve_tic_tac_toe_wagers("s", (9, 1), 500, balance_bypass_ids=(1,))
+            result = await database.reserve_tic_tac_toe_wagers("s", (9, 1), 1000, balance_bypass_ids=(1,))
         self.assertTrue(result["ok"])
         self.assertEqual(set(result["wagers"]), {1, 9})
         conn.transaction.assert_called_once()
-        self.assertEqual([call.args[1:] for call in conn.fetchrow.await_args_list[1:]], [(1, 500), (9, 500)])
+        self.assertEqual([call.args[1:] for call in conn.fetchrow.await_args_list[1:]], [(1, 1000), (9, 1000)])
         self.assertEqual([call.args[1:6] for call in conn.execute.await_args_list[1:]], [
-            (result["wagers"][uid], "s", database.TIC_TAC_TOE_GAME, uid, 500) for uid in (1, 9)
+            (result["wagers"][uid], "s", database.TIC_TAC_TOE_GAME, uid, 1000) for uid in (1, 9)
         ])
-        self.assertEqual([call.args for call in sync.call_args_list], [(1, {"balance": -500}), (9, {"balance": 100})])
+        self.assertEqual([call.args for call in sync.call_args_list], [(1, {"balance": -1000}), (9, {"balance": 100})])
 
     async def test_restart_recovery_refunds_once_per_expired_session(self):
         conn, pool = MagicMock(), MagicMock()

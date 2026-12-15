@@ -12,6 +12,7 @@ STAFF_ROLE = "Equipo de Eventos"
 COORDINADOR_ROLE = "Coordinador-ES"
 STAFF_ROLE_ID = 1241815781453594678       # Equipo de Eventos
 COORDINADOR_ROLE_ID = 1464644504903614629  # Coordinador-ES
+JUGAR_MIN_BET = 1_000
 VIEJA_WAGER_LIMIT = 1_073_741_823
 VIEJA_UNAVAILABLE = "3 en Raya no esta disponible por el momento..."
 vieja_config = {"active": True, "cooldown_seconds": 0, "max_bet": VIEJA_WAGER_LIMIT}
@@ -42,7 +43,7 @@ empleos_config = {
 }
 
 ruleta_config = {
-    "max_apuesta": 100,
+    "max_apuesta": JUGAR_MIN_BET,
     "cooldown": 120,
     "activa": True
 }
@@ -55,7 +56,7 @@ rob_config = {
 }
 
 dados_config = {
-    "max_apuesta": 100,
+    "max_apuesta": JUGAR_MIN_BET,
     "cooldown": 60,
     "exito_prob": 0.5,
     "fallo_prob": 0.5,
@@ -63,13 +64,13 @@ dados_config = {
 }
 
 memo_config = {
-    "max_apuesta": 300,
+    "max_apuesta": JUGAR_MIN_BET,
     "cooldown": 300,
     "activa": True,
 }
 
 blackjack_config = {
-    "max_apuesta": 100,
+    "max_apuesta": JUGAR_MIN_BET,
     "cooldown": 300,
     "activa": True,
 }

@@ -11,7 +11,7 @@ from core.database import (
     lose_wager,
     refund_wager,
 )
-from core.config import COIN, dados_config
+from core.config import COIN, JUGAR_MIN_BET, dados_config
 from core import cache
 from core.cd_boost import resolve_cd_boost, send_cd_boost_notice
 from core.game_reminders import send_game_reminder_prompt
@@ -263,9 +263,9 @@ class Dados(commands.Cog):
                 "🔧 El sistema de dados está en mantenimiento. Intenta después."
             )
 
-        if monto < 100:
+        if monto < JUGAR_MIN_BET:
             return await ctx.message.reply(
-                f"Apuesta minima es 100 {COIN} no querras vivir de migajas?"
+                f"La apuesta mínima es de {JUGAR_MIN_BET} {COIN}."
             )
 
         if monto > dados_config["max_apuesta"]:

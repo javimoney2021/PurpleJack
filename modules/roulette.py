@@ -14,7 +14,7 @@ from core.database import (
     lose_wager,
     refund_wager,
 )
-from core.config import game_config, ruleta_config, COIN   # ← COIN desde config (no duplicar)
+from core.config import game_config, ruleta_config, COIN, JUGAR_MIN_BET
 from core import cache
 from core.game_reminders import send_game_reminder_prompt
 
@@ -66,9 +66,9 @@ class Roulette(commands.Cog):
                 f"o un número del `0` al `36`."
             )
 
-        if apuesta < 100:
+        if apuesta < JUGAR_MIN_BET:
             return await ctx.message.reply(
-                f"Apuesta minima es 100 {COIN} no querras vivir de migajas?"
+                f"La apuesta mínima es de {JUGAR_MIN_BET} {COIN}."
             )
 
         if apuesta > ruleta_config["max_apuesta"]:

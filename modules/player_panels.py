@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from core.config import COIN, VIEJA_UNAVAILABLE, vieja_config
+from core.config import COIN, JUGAR_MIN_BET, VIEJA_UNAVAILABLE, vieja_config
 from core.database import TIC_TAC_TOE_GAME, get_command_cooldown, get_game_cooldown
 
 logger = logging.getLogger(__name__)
@@ -540,11 +540,11 @@ class PlayerPanels(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name="jugar", description="Abre el panel de juegos con una apuesta común")
-    @app_commands.describe(apuesta="Apuesta en PurpleCoin (mínimo 100)")
+    @app_commands.describe(apuesta=f"Apuesta en PurpleCoin (mínimo {JUGAR_MIN_BET})")
     async def jugar(self, interaction: discord.Interaction, apuesta: int):
-        if apuesta < 100:
+        if apuesta < JUGAR_MIN_BET:
             await interaction.response.send_message(
-                "Apuesta minima es 100 PurpleCoin no querras vivir de migajas?",
+                f"La apuesta mínima es de {JUGAR_MIN_BET} {COIN}.",
                 ephemeral=True,
             )
             return

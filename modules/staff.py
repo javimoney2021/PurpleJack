@@ -35,7 +35,7 @@ from core import cache
 from core.config import (
     ruleta_config, game_config, dados_config, memo_config,
     blackjack_config, COIN,
-    STAFF_ROLE_ID, COORDINADOR_ROLE_ID, PUNISHMENT_ROLE_ID, VIEJA_WAGER_LIMIT, VIEJA_UNAVAILABLE,
+    STAFF_ROLE_ID, COORDINADOR_ROLE_ID, PUNISHMENT_ROLE_ID, JUGAR_MIN_BET, VIEJA_WAGER_LIMIT, VIEJA_UNAVAILABLE,
 )
 from modules.memo import _memo_cooldowns
 
@@ -709,8 +709,8 @@ class Staff(commands.Cog):
     @app_commands.describe(monto="Apuesta máxima", cooldown="Cooldown: ej 30s, 5m, 1h")
     @is_staff()
     async def ruleta_apuesta_max(self, interaction, monto: int, cooldown: str):
-        if monto < 100:
-            return await interaction.response.send_message("❌ La apuesta máxima debe ser al menos 100.", ephemeral=True)
+        if monto < JUGAR_MIN_BET:
+            return await interaction.response.send_message(f"❌ La apuesta máxima debe ser al menos {JUGAR_MIN_BET}.", ephemeral=True)
         try:
             cooldown_seconds = self.parse_cooldown(cooldown)
         except ValueError:
@@ -768,9 +768,9 @@ class Staff(commands.Cog):
     )
     @is_staff()
     async def memo_edit(self, interaction: discord.Interaction, max_apuesta: int, cooldown: str):
-        if max_apuesta < 100:
+        if max_apuesta < JUGAR_MIN_BET:
             return await interaction.response.send_message(
-                "❌ La apuesta máxima debe ser al menos 100.",
+                f"❌ La apuesta máxima debe ser al menos {JUGAR_MIN_BET}.",
                 ephemeral=True,
             )
         try:
@@ -805,7 +805,7 @@ class Staff(commands.Cog):
     @is_staff()
     async def vieja_edit(self, interaction: discord.Interaction,
                          cd: str,
-                         apuesta_max: app_commands.Range[int, 100, VIEJA_WAGER_LIMIT]):
+                         apuesta_max: app_commands.Range[int, JUGAR_MIN_BET, VIEJA_WAGER_LIMIT]):
         try:
             seconds = self.parse_cooldown(cd)
             if not 0 <= seconds <= 2_147_483_647:
@@ -861,9 +861,9 @@ class Staff(commands.Cog):
                 ephemeral=True,
             )
 
-        if max_apuesta < 100:
+        if max_apuesta < JUGAR_MIN_BET:
             return await interaction.response.send_message(
-                "❌ La apuesta máxima debe ser al menos 100.",
+                f"❌ La apuesta máxima debe ser al menos {JUGAR_MIN_BET}.",
                 ephemeral=True,
             )
         if cooldown_segundos <= 0:
@@ -1966,9 +1966,9 @@ class Staff(commands.Cog):
                 "❌ Las probabilidades deben sumar 100%.", ephemeral=True
             )
 
-        if cooldown_seconds <= 0 or max_apuesta < 100:
+        if cooldown_seconds <= 0 or max_apuesta < JUGAR_MIN_BET:
             return await interaction.response.send_message(
-                "❌ El cooldown debe ser mayor a 0 y la apuesta máxima al menos 100.", ephemeral=True
+                f"❌ El cooldown debe ser mayor a 0 y la apuesta máxima al menos {JUGAR_MIN_BET}.", ephemeral=True
             )
 
         dados_config["cooldown"] = cooldown_seconds

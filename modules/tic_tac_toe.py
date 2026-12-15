@@ -8,7 +8,7 @@ import discord
 from discord.ext import commands
 
 from core.christmas_rules import gift_notice
-from core.config import COIN, COORDINADOR_ROLE_ID, VIEJA_UNAVAILABLE, vieja_config
+from core.config import COIN, COORDINADOR_ROLE_ID, JUGAR_MIN_BET, VIEJA_UNAVAILABLE, vieja_config
 from core.database import (
     clear_user_game_cooldown,
     TIC_TAC_TOE_GAME, get_user, refund_wager_session, renew_tic_tac_toe_wagers,
@@ -342,9 +342,9 @@ class TicTacToe(commands.Cog):
             return await ctx.interaction.followup.send("El juego no admite nuevas partidas en este momento.", ephemeral=True)
         if owner.id in self.active:
             return await ctx.interaction.followup.send("Ya participas en un 3 en Raya.", ephemeral=True)
-        if not 100 <= bet <= vieja_config["max_bet"]:
+        if not JUGAR_MIN_BET <= bet <= vieja_config["max_bet"]:
             return await ctx.interaction.followup.send(
-                f"La apuesta debe estar entre 100 y **{vieja_config['max_bet']:,}** {COIN}.", ephemeral=True,
+                f"La apuesta debe estar entre {JUGAR_MIN_BET} y **{vieja_config['max_bet']:,}** {COIN}.", ephemeral=True,
             )
         bot_user = self.bot.user
         match = Match(self, owner, bot_user, bet, f"tres-en-raya:{ctx.interaction.id}")

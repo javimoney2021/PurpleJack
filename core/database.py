@@ -14,6 +14,7 @@ from core.christmas_rules import (
 )
 from core.config import (
     BRT,
+    JUGAR_MIN_BET,
     VIEJA_WAGER_LIMIT,
     vieja_config,
     FAILED_ITEM_LOG_RETENTION_SECONDS,
@@ -2571,6 +2572,7 @@ async def load_vieja_config() -> None:
     async with _vieja_config_lock, pool.acquire() as conn:
         row = await conn.fetchrow("SELECT active, cooldown_seconds, max_bet FROM vieja_settings WHERE id=TRUE")
         vieja_config.update(dict(row))
+        vieja_config["max_bet"] = max(JUGAR_MIN_BET, vieja_config["max_bet"])
 
 
 async def edit_vieja_config(cooldown_seconds: int, max_bet: int):
@@ -2580,6 +2582,7 @@ async def edit_vieja_config(cooldown_seconds: int, max_bet: int):
             RETURNING active, cooldown_seconds, max_bet
         """, cooldown_seconds, max_bet)
         vieja_config.update(dict(row))
+        vieja_config["max_bet"] = max(JUGAR_MIN_BET, vieja_config["max_bet"])
         return dict(row)
 
 
@@ -2590,6 +2593,7 @@ async def toggle_vieja_config() -> bool:
             RETURNING active, cooldown_seconds, max_bet
         """)
         vieja_config.update(dict(row))
+        vieja_config["max_bet"] = max(JUGAR_MIN_BET, vieja_config["max_bet"])
         return row["active"]
 
 
@@ -2597,7 +2601,7 @@ async def reserve_tic_tac_toe_wagers(session_id: str, players: tuple[int, int], 
                                     *, balance_bypass_ids: tuple[int, ...] = ()):
     """Retiene las dos apuestas juntas y evita partidas simultáneas incluso entre procesos."""
     ids = sorted(set(players))
-    if len(ids) != 2 or not 100 <= amount <= VIEJA_WAGER_LIMIT:
+    if len(ids) != 2 or not JUGAR_MIN_BET <= amount <= VIEJA_WAGER_LIMIT:
         return {"ok": False, "reason": "invalid_wager"}
     async with AsyncExitStack() as stack:
         for uid in ids:
@@ -4730,7 +4734,7 @@ async def load_game_config():
 
         ruleta_row = await conn.fetchrow("SELECT * FROM ruleta_config LIMIT 1")
         if ruleta_row:
-            ruleta_config["max_apuesta"] = ruleta_row["max_apuesta"]
+            ruleta_config["max_apuesta"] = max(JUGAR_MIN_BET, ruleta_row["max_apuesta"] or 0)
             ruleta_config["cooldown"]    = ruleta_row["cooldown"]
             ruleta_config["activa"]      = ruleta_row["activa"]
 
@@ -4743,7 +4747,7 @@ async def load_game_config():
 
         dados_row = await conn.fetchrow("SELECT * FROM dados_config LIMIT 1")
         if dados_row:
-            dados_config["max_apuesta"] = dados_row["max_apuesta"]
+            dados_config["max_apuesta"] = max(JUGAR_MIN_BET, dados_row["max_apuesta"] or 0)
             dados_config["cooldown"]    = dados_row["cooldown"]
             dados_config["exito_prob"]  = dados_row["exito_prob"]
             dados_config["fallo_prob"]  = dados_row["fallo_prob"]
@@ -4753,7 +4757,7 @@ async def load_game_config():
             "SELECT * FROM blackjack_config_db WHERE id=1"
         )
         if blackjack_row:
-            blackjack_config["max_apuesta"] = blackjack_row["max_apuesta"]
+            blackjack_config["max_apuesta"] = max(JUGAR_MIN_BET, blackjack_row["max_apuesta"] or 0)
             blackjack_config["cooldown"] = blackjack_row["cooldown"]
             blackjack_config["activa"] = blackjack_row["activa"]
 
@@ -4821,7 +4825,7 @@ async def load_dados_config():
         row = await conn.fetchrow("SELECT * FROM dados_config LIMIT 1")
         if not row:
             return
-        dados_config["max_apuesta"] = row["max_apuesta"]
+        dados_config["max_apuesta"] = max(JUGAR_MIN_BET, row["max_apuesta"] or 0)
         dados_config["cooldown"]    = row["cooldown"]
         dados_config["exito_prob"]  = row["exito_prob"]
         dados_config["fallo_prob"]  = row["fallo_prob"]
@@ -4865,7 +4869,7 @@ async def load_memo_config():
         row = await conn.fetchrow("SELECT * FROM memo_config_db LIMIT 1")
         if not row:
             return
-        memo_config["max_apuesta"] = row["max_apuesta"]
+        memo_config["max_apuesta"] = max(JUGAR_MIN_BET, row["max_apuesta"] or 0)
         memo_config["cooldown"] = row["cooldown"]
         memo_config["activa"] = row["activa"]
 
