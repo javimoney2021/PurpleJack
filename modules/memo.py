@@ -76,9 +76,9 @@ class MemoView(discord.ui.View):
         for i in range(16):
             fila  = i // 4
             selected = i in self.seleccion
-            label = self.tablero[i] if self.revelado[i] or selected else HIDDEN_EMOJI
+            emoji = self.tablero[i] if self.revelado[i] or selected else HIDDEN_EMOJI
             btn   = discord.ui.Button(
-                label=label,
+                emoji=emoji,
                 style=(discord.ButtonStyle.success if self.revelado[i] else
                        discord.ButtonStyle.primary if selected else discord.ButtonStyle.secondary),
                 disabled=self.revelado[i] or selected,

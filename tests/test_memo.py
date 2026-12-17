@@ -25,6 +25,26 @@ class MemoTests(unittest.IsolatedAsyncioTestCase):
         for i in indices:
             await self.view._make_callback(i)(self.click)
 
+    async def test_board_uses_only_native_emoji_in_each_cell_state(self):
+        def check_board(visible=(), *, closed=False):
+            rows = [row["components"] for row in self.view.to_components()]
+            self.assertEqual([len(row) for row in rows], [4, 4, 4, 4])
+            for idx, cell in enumerate(cell for row in rows for cell in row):
+                self.assertEqual(cell["custom_id"], f"memo_{idx}")
+                self.assertNotIn("label", cell)
+                self.assertEqual(cell["emoji"]["name"], (
+                    self.view.tablero[idx] if idx in visible else memo.HIDDEN_EMOJI
+                ))
+                self.assertEqual(cell["disabled"], closed or idx in visible)
+
+        check_board()
+        await self.tap(0)
+        check_board((0,))
+        await self.tap(8)
+        check_board((0, 8))
+        self.view._deshabilitar_todo()
+        check_board((0, 8), closed=True)
+
     async def test_third_pair_recovers_one_life_and_disables_matches(self):
         self.view.intentos_fail = 2
         await self.tap(0, 8, 1, 9)
