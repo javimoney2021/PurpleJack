@@ -11,7 +11,7 @@ from core import cache, database
 from core.config import BRT, COORDINADOR_ROLE_ID, STAFF_ROLE_ID, LOG_CHANNEL_ID
 from core.christmas_reports import publish_christmas_drop_notice, publish_christmas_gift_report
 from core.christmas_rules import CHRISTMAS_DROP_CHANNEL_ID, CHRISTMAS_DROP_ROLE_ID, christmas_drop_active, gift_reward
-from modules.player_commands import GiftConfirmation, PlayerCommands
+from modules.player_commands import PlayerCommands
 from modules.staff import Staff
 
 
@@ -136,61 +136,9 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         credit.assert_not_awaited()
 
-    async def test_gift_send_persists_fee_limits_and_outbox_before_updating_ram(self):
-        for prior, bank, balances, expected in (
-            ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4)], 10_000, (0, 103), "ok"),
-            ([{"target_id": 2, "request_id": "old"}], 100_000, (0, 103), "already_sent"),
-            ([{"target_id": uid, "request_id": str(uid)} for uid in (3, 4, 5)], 100_000, (0, 103), "daily_limit"),
-            ([], 9_999, (0, 103), "bank"),
-            ([], 10_000, None, "gifts"),
-        ):
-            with self.subTest(expected=expected):
-                pool, conn = MagicMock(), MagicMock()
-                pool.acquire.return_value.__aenter__.return_value = conn
-                conn.fetchval = AsyncMock(return_value=bank)
-                conn.fetch = AsyncMock(return_value=prior)
-                conn.execute = AsyncMock()
-                sender = {"bank": bank}
-                with patch.object(database, "pool", pool), patch.object(database, "get_user", new=AsyncMock()), \
-                     patch.object(cache, "get_cached", return_value=sender), \
-                     patch.object(cache, "_christmas_gift_balances", {1: 100, 2: 3}), \
-                     patch.object(database, "_transfer_christmas_gifts", new=AsyncMock(return_value=balances)) as transfer:
-                    self.assertEqual(await database.send_christmas_gifts(1, 2, 100, "req", 99), expected)
-                    if expected == "ok":
-                        transfer.assert_awaited_once_with(conn, 1, 2, 100)
-                        self.assertEqual(sender["bank"], 0)
-                        self.assertEqual(cache.get_christmas_gift_balance(2), 103)
-                        self.assertIn("item_use_log_outbox", conn.execute.await_args.args[0])
-                        self.assertIn("<@2>", conn.execute.await_args.args[-2])
-                    else:
-                        conn.execute.assert_not_awaited()
-                        self.assertEqual(sender["bank"], bank)
-                        self.assertEqual(cache.get_christmas_gift_balance(2), 3)
-
-    async def test_regalar_uses_private_confirmation_and_fixed_options(self):
-        interaction = SimpleNamespace(id=123, user=SimpleNamespace(id=1),
-                                      response=SimpleNamespace(send_message=AsyncMock()))
-        member = SimpleNamespace(id=2, bot=False, mention="<@2>")
-        await PlayerCommands.regalar.callback(PlayerCommands(None), interaction, member, 300)
-        sent = interaction.response.send_message.await_args
-        self.assertIn("15.000", sent.args[0])
-        self.assertTrue(sent.kwargs["ephemeral"])
-        view = sent.kwargs["view"]
-        self.assertIsInstance(view, GiftConfirmation)
-        self.assertEqual([child.style.value for child in view.children], [3, 4])
-        choice = next(p for p in PlayerCommands.regalar.parameters if p.name == "cantidad")
-        self.assertEqual([(value.value, value.name) for value in choice.choices], [
-            (100, "100 🎁 · 10k PurpleCoins"), (300, "300 🎁 · 15k PurpleCoins"),
-            (500, "500 🎁 · 30k PurpleCoins"),
-        ])
-        click = SimpleNamespace(guild_id=99, response=SimpleNamespace(defer=AsyncMock()),
-                                edit_original_response=AsyncMock())
-        with patch("modules.player_commands.send_christmas_gifts", new=AsyncMock(return_value="already_sent")) as send:
-            await view.confirm.callback(click)
-            await view.confirm.callback(click)
-        send.assert_awaited_once_with(1, 2, 300, "123", 99)
-        self.assertEqual(click.edit_original_response.await_args.kwargs["content"],
-                         "Ya enviaste regalos a este usuario hoy")
+    def test_regalar_is_no_longer_available(self):
+        self.assertNotIn("regalar", {cmd.name for cmd in PlayerCommands.__cog_app_commands__})
+        self.assertFalse(hasattr(database, "send_christmas_gifts"))
 
     def test_startup_reports_success_only_when_gifts_are_ready(self):
         import bot as bot_module
@@ -199,13 +147,13 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot_module, "TEST_MODE", False):
             with self.assertLogs(bot_module.logger, level="INFO") as logs:
                 bot_module.verify_christmas_cog(
-                    client, {"dar_regalos", "remover_regalos", "regalar"}, cache_loaded=True, report_active=True,
+                    client, {"dar_regalos", "remover_regalos"}, cache_loaded=True, report_active=True,
                 )
             self.assertIn("[NAVIDAD:OK]", logs.output[0])
-            self.assertIn("/regalar publicado", logs.output[0])
+            self.assertIn("/dar_regalos y /remover_regalos publicados", logs.output[0])
             with self.assertLogs(bot_module.logger, level="WARNING") as logs:
                 bot_module.verify_christmas_cog(
-                    client, {"dar_regalos", "regalar"}, cache_loaded=False, report_active=False,
+                    client, {"dar_regalos"}, cache_loaded=False, report_active=False,
                 )
             self.assertIn("/remover_regalos, caché de saldos, tarea de reporte diario", logs.output[0])
 

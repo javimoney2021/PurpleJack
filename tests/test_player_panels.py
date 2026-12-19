@@ -615,7 +615,7 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         from modules.player_commands import PlayerCommands
         self.assertEqual(
             {command.name for command in PlayerCommands.__cog_app_commands__},
-            {"work", "crime", "collect", "tienda", "rob", "carrera", "retar", "regalar"},
+            {"work", "crime", "collect", "tienda", "rob", "carrera", "retar"},
         )
         self.assertEqual(PlayerCommands.rob.parameters, [])
 

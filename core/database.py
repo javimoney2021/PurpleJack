@@ -9,7 +9,7 @@ import asyncpg
 from settings import DATABASE_URL
 from core import cache
 from core.christmas_rules import (
-    GIFT_DAILY_RECIPIENT_LIMIT, GIFT_FEES, GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS,
+    GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS,
     christmas_drop_active, gift_reward, roll_grinch_gifts,
 )
 from core.config import (
@@ -854,52 +854,6 @@ async def _steal_grinch_gifts(conn, victim_id: int, robber_id: int, now: float):
         ON CONFLICT (robber_id, victim_id) DO UPDATE SET expires_at=EXCLUDED.expires_at
     """, robber_id, victim_id, now + GRINCH_GIFT_COOLDOWN_SECONDS)
     return "stolen", balances, amount
-
-
-async def send_christmas_gifts(sender_id: int, target_id: int, amount: int,
-                               request_id: str, guild_id: int) -> str:
-    fee = GIFT_FEES.get(amount)
-    if fee is None or sender_id == target_id:
-        return "invalid"
-    await get_user(sender_id)
-    async with AsyncExitStack() as stack:
-        for uid in sorted((sender_id, target_id)):
-            await stack.enter_async_context(_get_economy_lock(uid))
-        async with pool.acquire() as conn:
-            async with conn.transaction():
-                bank = await conn.fetchval("SELECT bank FROM users WHERE id=$1 FOR UPDATE", sender_id)
-                if bank is None:
-                    return "bank"
-                day = datetime.now(BRT).date()
-                sent = await conn.fetch("""
-                    SELECT target_id, request_id FROM christmas_gift_sends
-                    WHERE sender_id=$1 AND (day=$2 OR request_id=$3)
-                """, sender_id, day, request_id)
-                if any(row["request_id"] == request_id or row["target_id"] == target_id for row in sent):
-                    return "already_sent"
-                if len(sent) >= GIFT_DAILY_RECIPIENT_LIMIT:
-                    return "daily_limit"
-                if bank < fee:
-                    return "bank"
-                balances = await _transfer_christmas_gifts(conn, sender_id, target_id, amount)
-                if balances is None:
-                    return "gifts"
-                await conn.execute("UPDATE users SET bank=$2 WHERE id=$1", sender_id, bank - fee)
-                await conn.execute("""
-                    INSERT INTO christmas_gift_sends (sender_id, day, target_id, request_id)
-                    VALUES ($1, $2, $3, $4)
-                """, sender_id, day, target_id, request_id)
-                await conn.execute("""
-                    INSERT INTO item_use_log_outbox
-                    (id, user_id, item_id, guild_id, channel_id, content, allow_mentions, created_at)
-                    VALUES ($1,$2,0,$3,$4,$5,TRUE,$6)
-                """, f"christmas-gift:{request_id}", target_id, guild_id, LOG_CHANNEL_ID,
-                    f"Enhorabuena <@{target_id}>, has recibido **{amount} 🎁** por parte de <@{sender_id}>. ¡Feliz Navidad! 🎄",
-                    time.time())
-            cache.get_cached(sender_id)["bank"] = bank - fee
-            cache.set_christmas_gift_balance(sender_id, balances[0])
-            cache.set_christmas_gift_balance(target_id, balances[1])
-    return "ok"
 
 
 async def resolve_christmas_basic_action(user_id: int, game: str, now: int,
