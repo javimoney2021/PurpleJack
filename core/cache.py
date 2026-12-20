@@ -329,13 +329,20 @@ def remove_from_inventory_cache(user_id, nombre):
 def invalidate_inventory_cache(user_id):
     _inventory_cache.pop(user_id, None)
 
+
+def invalidate_inventories_with_item(item_id):
+    for user_id, items in list(_inventory_cache.items()):
+        if any(item["id"] == item_id for item in items):
+            _inventory_cache.pop(user_id, None)
+
 # ── CARGOS TEMPORALES ──────────────────────────────────
 _cargos_cache = {}
 _role_assignment_locks = {}
 
 
 def get_role_assignment_lock(user_id, guild_id, rol_id):
-    key = (user_id, guild_id, rol_id)
+    # Distintos roles pueden ser incompatibles; serializar por miembro y servidor.
+    key = (user_id, guild_id)
     lock = _role_assignment_locks.get(key)
     if lock is None:
         lock = asyncio.Lock()

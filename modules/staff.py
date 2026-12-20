@@ -1121,7 +1121,8 @@ class Staff(commands.Cog):
         mensaje_uso="Mensaje al usar el item en /consultar → Inventario. Vacío = mensaje por defecto.",
         limite_uso="Máximo de usos por día por usuario. Ej: 1. Vacío = sin límite. Opcional.",
         cd_boost="Reduce 50% los cooldowns compatibles durante 180 minutos.",
-        caduca="Vencimiento tras comprar: solo días, ej. 5d. Vacío = no caduca."
+        caduca="Vencimiento tras comprar: solo días, ej. 5d. Vacío = no caduca.",
+        contrarol="Rol incompatible con el uso del item. Opcional."
     )
     @is_staff()
     async def item_new(self, interaction,
@@ -1137,10 +1138,15 @@ class Staff(commands.Cog):
                        mensaje_uso: str = "",
                        limite_uso: int = 0,
                        cd_boost: bool = False,
-                       caduca: str = ""):
+                       caduca: str = "",
+                       contrarol: discord.Role = None):
 
         if precio <= 0:
             return await interaction.response.send_message("❌ El precio debe ser mayor a 0.", ephemeral=True)
+        if contrarol and (not rol or contrarol.is_default()):
+            return await interaction.response.send_message(
+                "❌ El contrarol requiere un item que otorgue un rol y no puede ser @everyone.", ephemeral=True,
+            )
 
         caduca_dias = 0
         if caduca.strip():
@@ -1198,6 +1204,7 @@ class Staff(commands.Cog):
             limite_uso=limite_uso if limite_uso > 0 else 0,
             cd_boost=cd_boost,
             caduca_dias=caduca_dias,
+            contrarol_id=contrarol.id if contrarol else None,
         )
 
         dur_txt = duracion_rol if duracion_rol else "Permanente"
@@ -1217,6 +1224,7 @@ class Staff(commands.Cog):
             f"• CD Boost: **{'Sí' if cd_boost else 'No'}**\n"
             f"• Vencimiento: **{caduca_txt}**\n"
             f"• Rol: {rol_txt}  •  Duración: {dur_txt}\n"
+            f"• Contrarol: {contrarol.mention if contrarol else 'Ninguno'}\n"
             f"• Mensaje de uso: {uso_txt}",
             ephemeral=False
         )
@@ -1231,7 +1239,9 @@ class Staff(commands.Cog):
         nuevo_mensaje_uso="Nuevo mensaje al usar el item. Vacío = sin cambio. Opcional.",
         cantidad_por_user="Límite de compras por usuario. 0 = ilimitado. Opcional.",
         limite_uso="Máximo de usos diarios por usuario. 0 = ilimitado. Opcional.",
-        cd_boost="Activa o desactiva la reducción temporal de cooldowns."
+        cd_boost="Activa o desactiva la reducción temporal de cooldowns.",
+        contrarol="Rol incompatible con el uso del item. Vacío = sin cambio.",
+        quitar_contrarol="Elimina el contrarol configurado."
     )
     @is_staff()
     async def editar_item(self, interaction,
@@ -1243,7 +1253,9 @@ class Staff(commands.Cog):
                           nuevo_mensaje_uso: str = "",
                           cantidad_por_user: int = None,
                           limite_uso: int = None,
-                          cd_boost: bool = None):
+                          cd_boost: bool = None,
+                          contrarol: discord.Role = None,
+                          quitar_contrarol: bool = False):
 
         await interaction.response.defer()
 
@@ -1252,6 +1264,15 @@ class Staff(commands.Cog):
             if not found:
                 return await interaction.followup.send(
                     f"❌ Item **{item}** no encontrado.", ephemeral=True
+                )
+
+            if contrarol and quitar_contrarol:
+                return await interaction.followup.send(
+                    "❌ Selecciona un contrarol o elimínalo, no ambas opciones.", ephemeral=True,
+                )
+            if contrarol and (not found.get("rol_id") or contrarol.is_default()):
+                return await interaction.followup.send(
+                    "❌ El contrarol requiere un item que otorgue un rol y no puede ser @everyone.", ephemeral=True,
                 )
 
             if cantidad_por_user is not None and cantidad_por_user < 0:
@@ -1266,7 +1287,7 @@ class Staff(commands.Cog):
             if not any([
                 nuevo_nombre, nuevo_precio is not None, nueva_desc, nuevo_icono, nuevo_mensaje_uso,
                 cantidad_por_user is not None, limite_uso is not None,
-                cd_boost is not None,
+                cd_boost is not None, contrarol is not None, quitar_contrarol,
             ]):
                 return await interaction.followup.send(
                     "❌ Debes cambiar al menos un campo.", ephemeral=True
@@ -1282,6 +1303,8 @@ class Staff(commands.Cog):
                 found["id"], nombre=nombre, precio=precio, descripcion=desc,
                 mensaje_uso=msg_uso, limite_por_usuario=cantidad_por_user,
                 limite_uso=limite_uso, cd_boost=cd_boost, icono=icono_nuevo,
+                contrarol_id=contrarol.id if contrarol else None,
+                quitar_contrarol=quitar_contrarol,
             )
 
             cambios = []
@@ -1311,6 +1334,8 @@ class Staff(commands.Cog):
                 boost_nuevo = "Sí" if cd_boost else "No"
                 cambios.append(f"• CD Boost: **{boost_anterior}** → **{boost_nuevo}**")
 
+            if contrarol or quitar_contrarol:
+                cambios.append(f"• Contrarol: {contrarol.mention if contrarol else 'Ninguno'}")
             icono = icono_nuevo or found["icono"] or "🔹"
             await interaction.followup.send(
                 f"✅ Item **{icono} {found['nombre']}** actualizado:\n" + "\n".join(cambios),

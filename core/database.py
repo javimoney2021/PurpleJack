@@ -983,6 +983,7 @@ async def init_db():
             utilizable BOOLEAN DEFAULT FALSE,
             mensaje_uso TEXT DEFAULT '',
             rol_id BIGINT DEFAULT NULL,
+            contrarol_id BIGINT DEFAULT NULL,
             duracion INTEGER DEFAULT 0,
             limite_por_usuario INTEGER DEFAULT 0,
             limite_uso INTEGER DEFAULT 0,
@@ -1002,6 +1003,7 @@ async def init_db():
             ("cd_boost",             "BOOLEAN NOT NULL DEFAULT FALSE"),
             ("caduca_dias",          "INTEGER NOT NULL DEFAULT 0"),
             ("log_uso_channel_id",   "BIGINT DEFAULT NULL"),
+            ("contrarol_id",         "BIGINT DEFAULT NULL"),
         ]:
             await conn.execute(
                 f"ALTER TABLE items ADD COLUMN IF NOT EXISTS {col} {definition}"
@@ -2903,22 +2905,23 @@ async def get_item_by_name(nombre):
 async def add_item(nombre, descripcion, descripcion_larga, precio, cantidad,
                    stock, icono, utilizable, mensaje_uso, rol_id, duracion,
                    limite_por_usuario=0, limite_uso=0, cd_boost=False,
-                   caduca_dias=0):
+                   caduca_dias=0, contrarol_id=None):
     async with pool.acquire() as conn:
         await conn.execute("""
             INSERT INTO items
                 (nombre, descripcion, descripcion_larga, precio, cantidad,
                  stock, icono, utilizable, mensaje_uso, rol_id, duracion,
-                 limite_por_usuario, limite_uso, cd_boost, caduca_dias)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+                 limite_por_usuario, limite_uso, cd_boost, caduca_dias, contrarol_id)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
         """, nombre, descripcion, descripcion_larga, precio, cantidad,
              stock, icono, utilizable, mensaje_uso, rol_id, duracion,
-             limite_por_usuario, limite_uso, cd_boost, caduca_dias)
+             limite_por_usuario, limite_uso, cd_boost, caduca_dias, contrarol_id)
     await load_items_to_cache()
 
 async def edit_item(
     item_id, nombre=None, precio=None, stock=None, descripcion=None, mensaje_uso=None,
     limite_por_usuario=None, limite_uso=None, cd_boost=None, icono=None,
+    contrarol_id=None, quitar_contrarol=False,
 ):
     async with pool.acquire() as conn:
         if nombre:
@@ -2939,6 +2942,11 @@ async def edit_item(
             await conn.execute("UPDATE items SET limite_uso=$1 WHERE id=$2", limite_uso, item_id)
         if cd_boost is not None:
             await conn.execute("UPDATE items SET cd_boost=$1 WHERE id=$2", cd_boost, item_id)
+        if quitar_contrarol or contrarol_id is not None:
+            await conn.execute("UPDATE items SET contrarol_id=$1 WHERE id=$2",
+                               None if quitar_contrarol else contrarol_id, item_id)
+    if quitar_contrarol or contrarol_id is not None:
+        cache.invalidate_inventories_with_item(item_id)
     await load_items_to_cache()
 
 
@@ -3251,7 +3259,7 @@ async def get_inventory_from_db(user_id):
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
             SELECT i.id, i.nombre, i.icono, i.utilizable, i.mensaje_uso,
-                   i.rol_id, i.duracion, i.limite_uso, i.cd_boost,
+                   i.rol_id, i.contrarol_id, i.duracion, i.limite_uso, i.cd_boost,
                    i.log_uso_channel_id, i.caduca_dias,
                    GREATEST(
                        inv.cantidad - COALESCE(

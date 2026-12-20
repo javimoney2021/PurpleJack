@@ -651,7 +651,16 @@ class UseButton(discord.ui.Button):
                         ephemeral=True,
                     )
 
-                role_was_present = role.id in {r.id for r in member.roles}
+                member_role_ids = {r.id for r in member.roles}
+                contrarol_id = item.get("contrarol_id")
+                if contrarol_id is not None and int(contrarol_id) in member_role_ids:
+                    return await interaction.followup.send(
+                        f"❌ Actualmente posees <@&{contrarol_id}>, no es compatible con este item, "
+                        "úsalo cuando ya no lo tengas.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+                    )
+
+                role_was_present = role.id in member_role_ids
                 duration = item.get("duracion", 0) or 0
                 active_role_expirations = [
                     cargo["expira_en"]
