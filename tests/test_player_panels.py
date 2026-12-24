@@ -95,7 +95,7 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(kind=kind):
                 panel = SimplePanel(1, kind).to_components()[0]
                 rows = [row["components"] for row in panel["components"] if row["type"] == 1]
-                expected = [[style, style]] * 3 + ([[4]] if kind == "consultar" else [])
+                expected = [[style, style]] * 3
                 self.assertEqual([[button["style"] for button in row] for row in rows], expected)
 
     async def test_panel_autodelete_closes_menu_without_ending_game(self):
@@ -211,11 +211,11 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         panel = SimplePanel(1, "consultar")
         rows = [child for child in panel.children[0].children
                 if child.__class__.__name__ == "ActionRow"]
-        self.assertEqual(len(rows), 4)
-        self.assertTrue(all(len(row.children) == 2 for row in rows[:3]))
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(len(row.children) == 2 for row in rows))
         self.assertEqual(
             [[button.mode for button in row.children] for row in rows],
-            [["balance", "inventario"], ["cd", "top"], ["time", "info"], ["top_regalos"]],
+            [["balance", "inventario"], ["cd", "top"], ["time", "info"]],
         )
         self.assertIn("Panel de consultas Purplejack", str(panel.to_components()))
 

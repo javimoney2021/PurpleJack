@@ -84,7 +84,7 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
              patch.object(ttt.time, "time", return_value=1000), \
              patch.object(ttt, "settle_wager_session", new=AsyncMock(return_value={"ok": True})) as pay:
             await self.match.settle(1, ())
-        pay.assert_awaited_once_with("test-session", {"a": 1000}, game_cooldowns={1: 1300}, gift_players=(1,))
+        pay.assert_awaited_once_with("test-session", {"a": 1000}, game_cooldowns={1: 1300})
 
     async def test_staff_commands_edit_and_toggle(self):
         from modules.staff import Staff
@@ -146,7 +146,7 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
         with patch("bot.check_player_access", new=AsyncMock(return_value=True)), \
              patch.object(ttt, "settle_wager_session", new=AsyncMock(return_value={"ok": True})) as pay:
             await asyncio.gather(self.match.click(click, 2, 0), self.match.click(click, 2, 0))
-        pay.assert_awaited_once_with("test-session", {"a": 1000}, game_cooldowns=None, gift_players=(1, 2))
+        pay.assert_awaited_once_with("test-session", {"a": 1000}, game_cooldowns=None)
         self.assertEqual(self.match.message.edit.await_args.kwargs["embed"].description,
                          f"🏆 ¡Felicidades <@1>! Has vencido a <@2> y ganas el pozo de **1,000** {ttt.COIN}.")
         self.assertEqual(self.match.message.edit.await_args.kwargs["embed"].thumbnail.url, ttt.THUMBNAIL_URL)
@@ -166,33 +166,23 @@ class TicTacToeTests(unittest.IsolatedAsyncioTestCase):
                     await match.on_clock(0, 0, False)
                 else:
                     await match.move(8)
-            pay.assert_awaited_once_with("test-session", payouts, game_cooldowns=None, gift_players=(1, 2))
+            pay.assert_awaited_once_with("test-session", payouts, game_cooldowns=None)
 
-    async def test_gifts_are_credited_only_for_humans_during_drop(self):
-        for active, payouts, humans, expected in (
-            (True, {"a": 1000}, (1, 2), {1: 4, 2: 1}),
-            (True, {"b": 1000}, (1,), {1: 1}),
-            (True, {"a": 500, "b": 500}, (1, 2), {}),
-            (False, {"a": 1000}, (1, 2), {}),
-        ):
-            with self.subTest(active=active, payouts=payouts, humans=humans):
-                conn, pool = MagicMock(), MagicMock()
-                pool.acquire.return_value.__aenter__.return_value = conn
-                rows = [{"id": wid, "user_id": uid, "game": database.TIC_TAC_TOE_GAME, "amount": 500,
-                         "source": "balance", "expires_at": float("inf")} for uid, wid in ((1, "a"), (2, "b"))]
-                conn.fetch = AsyncMock(side_effect=[rows, [], rows])
-                conn.fetchrow = AsyncMock(return_value={"balance": 1000})
-                conn.execute = AsyncMock()
-                with patch.object(database, "pool", pool), patch.object(database, "get_user", new_callable=AsyncMock), \
-                     patch.object(cache, "get_cached", return_value={"balance": 0}), \
-                     patch.object(cache, "set_cache"), patch.object(cache, "set_christmas_gift_balance") as sync, \
-                     patch.object(database, "christmas_drop_active", return_value=active), \
-                     patch.object(database, "_credit_christmas_gifts", new=AsyncMock(side_effect=expected.values())) as credit, \
-                     patch("core.christmas_rules.random.randint", return_value=4):
-                    result = await database.settle_wager_session("s", payouts, gift_players=humans)
-                self.assertEqual(result["gifts"], expected)
-                self.assertEqual([call.args[1:] for call in credit.await_args_list], list(expected.items()))
-                self.assertEqual([call.args for call in sync.call_args_list], list(expected.items()))
+    async def test_session_pays_only_coins_for_win_or_draw(self):
+        for payouts in ({"a": 2000}, {"b": 2000}, {"a": 1000, "b": 1000}):
+            conn, pool = MagicMock(), MagicMock()
+            pool.acquire.return_value.__aenter__.return_value = conn
+            rows = [{"id": wid, "user_id": uid, "game": database.TIC_TAC_TOE_GAME, "amount": 1000,
+                     "source": "balance", "expires_at": float("inf")} for uid, wid in ((1, "a"), (2, "b"))]
+            conn.fetch = AsyncMock(side_effect=[rows, [], rows])
+            conn.fetchrow = AsyncMock(return_value={"balance": 1000})
+            conn.execute = AsyncMock()
+            with patch.object(database, "pool", pool), patch.object(database, "get_user", new_callable=AsyncMock), \
+                 patch.object(cache, "get_cached", return_value={"balance": 0}), patch.object(cache, "set_cache"):
+                result = await database.settle_wager_session("s", payouts)
+            self.assertEqual(result, {"ok": True, "count": 2})
+            self.assertEqual([call.args[1:] for call in conn.fetchrow.await_args_list],
+                             [(1, payouts.get("a", 0)), (2, payouts.get("b", 0))])
 
     async def test_human_turn_has_ten_second_limit(self):
         self.match.players = {1: self.owner, 2: self.jack}

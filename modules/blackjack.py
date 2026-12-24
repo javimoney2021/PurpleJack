@@ -7,7 +7,6 @@ import discord
 from discord.ext import commands
 
 from core import cache
-from core.christmas_rules import gift_notice
 from core.game_reminders import send_game_reminder_prompt
 from core.config import COIN, JUGAR_MIN_BET, blackjack_config
 from core.database import (
@@ -287,7 +286,6 @@ class BlackjackView(discord.ui.View):
             expires_at = await self._apply_cooldown()
 
             description, color = self._result_description(outcome, net, detail)
-            description += gift_notice("bj", settlement.get("gifts", 0))
             embed = self.build_embed(
                 reveal_dealer=True,
                 description=description,

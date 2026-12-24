@@ -1,6 +1,5 @@
 # Deployment refresh: 2026-08-17
 import asyncio
-from datetime import date, datetime
 from contextlib import AsyncExitStack
 import logging
 import time
@@ -8,12 +7,7 @@ import uuid
 import asyncpg
 from settings import DATABASE_URL
 from core import cache
-from core.christmas_rules import (
-    GIFT_GAMES, GRINCH_GIFT_COOLDOWN_SECONDS,
-    christmas_drop_active, gift_reward, roll_grinch_gifts,
-)
 from core.config import (
-    BRT,
     JUGAR_MIN_BET,
     VIEJA_WAGER_LIMIT,
     vieja_config,
@@ -780,85 +774,9 @@ def _invalidate_empleos_cache(user_id=None) -> None:
         _EMPLEOS_CACHE.pop(user_id, None)
 
 
-async def load_christmas_gift_balances() -> int:
-    async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT user_id, gifts FROM christmas_gift_balances WHERE gifts > 0")
-    cache.restore_christmas_gift_balances(rows)
-    return len(rows)
-
-
-async def adjust_christmas_gifts(user_id: int, delta: int) -> int | None:
-    """Devuelve el saldo nuevo, o None si no hay regalos suficientes."""
-    if not delta:
-        raise ValueError("La cantidad debe ser distinta de cero")
-    async with _get_economy_lock(user_id):
-        async with pool.acquire() as conn:
-            if delta > 0:
-                async with conn.transaction():
-                    balance = await _credit_christmas_gifts(conn, user_id, delta)
-            else:
-                balance = await conn.fetchval("""
-                    UPDATE christmas_gift_balances SET gifts = gifts - $2
-                    WHERE user_id = $1 AND gifts >= $2
-                    RETURNING gifts
-                """, user_id, -delta)
-            if balance is not None:
-                cache.set_christmas_gift_balance(user_id, balance)
-        return balance
-
-
-async def _credit_christmas_gifts(conn, user_id: int, amount: int) -> int:
-    balance = await conn.fetchval("""
-        INSERT INTO christmas_gift_balances (user_id, gifts) VALUES ($1, $2)
-        ON CONFLICT (user_id) DO UPDATE
-        SET gifts = christmas_gift_balances.gifts + EXCLUDED.gifts RETURNING gifts
-    """, user_id, amount)
-    await record_christmas_gifts_received(conn, user_id, amount)
-    return balance
-
-
-async def _transfer_christmas_gifts(conn, sender_id: int, target_id: int, amount: int):
-    # También ordena los bloqueos en PostgreSQL durante un redeploy con dos instancias.
-    await conn.execute("""
-        INSERT INTO christmas_gift_balances (user_id)
-        SELECT unnest($1::BIGINT[]) ON CONFLICT (user_id) DO NOTHING
-    """, sorted((sender_id, target_id)))
-    await conn.fetch("""
-        SELECT user_id FROM christmas_gift_balances
-        WHERE user_id = ANY($1::BIGINT[]) ORDER BY user_id FOR UPDATE
-    """, sorted((sender_id, target_id)))
-    sender = await conn.fetchval("""
-        UPDATE christmas_gift_balances SET gifts = gifts - $2
-        WHERE user_id=$1 AND gifts >= $2 RETURNING gifts
-    """, sender_id, amount)
-    if sender is None:
-        return None
-    target = await _credit_christmas_gifts(conn, target_id, amount)
-    return sender, target
-
-
-async def _steal_grinch_gifts(conn, victim_id: int, robber_id: int, now: float):
-    """Llamar dentro de la transferencia de monedas, con ambas filas de usuarios bloqueadas."""
-    expires_at = await conn.fetchval("""
-        SELECT expires_at FROM christmas_grinch_cooldowns WHERE robber_id=$1 AND victim_id=$2
-    """, robber_id, victim_id)
-    if expires_at is not None and now < expires_at:
-        return "cooldown", None, 0
-    amount = roll_grinch_gifts()
-    balances = await _transfer_christmas_gifts(conn, victim_id, robber_id, amount)
-    if balances is None:
-        return "insufficient", None, 0
-    await conn.execute("""
-        INSERT INTO christmas_grinch_cooldowns (robber_id, victim_id, expires_at)
-        VALUES ($1, $2, $3)
-        ON CONFLICT (robber_id, victim_id) DO UPDATE SET expires_at=EXCLUDED.expires_at
-    """, robber_id, victim_id, now + GRINCH_GIFT_COOLDOWN_SECONDS)
-    return "stolen", balances, amount
-
-
-async def resolve_christmas_basic_action(user_id: int, game: str, now: int,
-                                         cooldown: float, amount: int, success: bool):
-    """Liquida /work o /crime y sus regalos juntos, validando el cooldown bajo lock."""
+async def resolve_basic_action(user_id: int, game: str, now: int,
+                               cooldown: float, amount: int, success: bool):
+    """Liquida /work o /crime, validando el cooldown bajo lock."""
     if game not in {"work", "crime"}:
         raise ValueError("Acción no válida")
     await get_user(user_id)
@@ -878,50 +796,8 @@ async def resolve_christmas_basic_action(user_id: int, game: str, now: int,
                 """, user_id, new_balance, new_bank,
                     now if game == "work" else stored["cooldown_work"],
                     now if game == "crime" else stored["cooldown_crime"])
-                gifts = gift_reward(game, "win" if success else "loss") if christmas_drop_active() else 0
-                if gifts:
-                    balance = await _credit_christmas_gifts(conn, user_id, gifts)
             cache.set_cache(user_id, {**stored, "balance": new_balance, "bank": new_bank, cooldown_key: now})
-            if gifts:
-                cache.set_christmas_gift_balance(user_id, balance)
-    return {"gifts": gifts}
-
-
-async def record_christmas_gifts_received(conn, user_id: int, quantity: int,
-                                        received_at: datetime | None = None) -> None:
-    """Registra ingresos dentro del horario; llamar en la transacción del abono."""
-    local = received_at.astimezone(BRT) if received_at is not None else datetime.now(BRT)
-    if quantity <= 0 or local.hour < 12:
-        return
-    await conn.execute("""
-        INSERT INTO christmas_gift_daily (day, user_id, received, received_noon)
-        VALUES ($1, $2, $3, $3)
-        ON CONFLICT (day, user_id) DO UPDATE
-        SET received = christmas_gift_daily.received + EXCLUDED.received,
-            received_noon = christmas_gift_daily.received_noon + EXCLUDED.received_noon
-    """, local.date(), user_id, quantity)
-
-
-async def claim_christmas_gift_report(day: date):
-    """Reserva la publicación una sola vez y devuelve hasta tres receptores."""
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            claimed = await conn.fetchval("""
-                INSERT INTO christmas_gift_reports (day) VALUES ($1)
-                ON CONFLICT (day) DO NOTHING RETURNING day
-            """, day)
-            if claimed is None:
-                return []
-            return await conn.fetch("""
-                SELECT user_id, received_noon AS received FROM christmas_gift_daily
-                WHERE day=$1 AND received_noon > 0
-                ORDER BY received_noon DESC, user_id ASC LIMIT 3
-            """, day)
-
-
-async def release_christmas_gift_report(day: date) -> None:
-    async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM christmas_gift_reports WHERE day=$1", day)
+    return {"ok": True}
 
 
 async def init_db():
@@ -939,40 +815,6 @@ async def init_db():
         """)
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS cooldown_work DOUBLE PRECISION DEFAULT 0")
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS cooldown_crime DOUBLE PRECISION DEFAULT 0")
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS christmas_gift_balances (
-                user_id BIGINT PRIMARY KEY,
-                gifts BIGINT NOT NULL DEFAULT 0 CHECK (gifts >= 0)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS christmas_gift_daily (
-                day DATE NOT NULL,
-                user_id BIGINT NOT NULL,
-                received BIGINT NOT NULL CHECK (received > 0),
-                received_noon BIGINT NOT NULL DEFAULT 0 CHECK (received_noon >= 0),
-                PRIMARY KEY (day, user_id)
-            );
-            CREATE INDEX IF NOT EXISTS christmas_gift_daily_user_idx ON christmas_gift_daily (user_id);
-            ALTER TABLE christmas_gift_daily ADD COLUMN IF NOT EXISTS received_noon BIGINT NOT NULL DEFAULT 0 CHECK (received_noon >= 0);
-            CREATE TABLE IF NOT EXISTS christmas_gift_reports (day DATE PRIMARY KEY);
-            CREATE TABLE IF NOT EXISTS christmas_gift_sends (
-                sender_id BIGINT NOT NULL,
-                day DATE NOT NULL,
-                target_id BIGINT NOT NULL,
-                request_id TEXT NOT NULL UNIQUE,
-                PRIMARY KEY (sender_id, day, target_id)
-            );
-            CREATE INDEX IF NOT EXISTS christmas_gift_sends_target_idx ON christmas_gift_sends (target_id);
-            CREATE TABLE IF NOT EXISTS christmas_grinch_cooldowns (
-                robber_id BIGINT NOT NULL,
-                victim_id BIGINT NOT NULL,
-                expires_at DOUBLE PRECISION NOT NULL,
-                PRIMARY KEY (robber_id, victim_id)
-            );
-            CREATE INDEX IF NOT EXISTS christmas_grinch_victim_idx ON christmas_grinch_cooldowns (victim_id);
-        """)
-
         await conn.execute("""
         CREATE TABLE IF NOT EXISTS items (
             id SERIAL PRIMARY KEY,
@@ -1587,16 +1429,6 @@ async def purge_user_data(user_id: int, inactive_before: float | None = None):
                 await conn.execute("DELETE FROM item_use_log_outbox WHERE user_id=$1", user_id)
                 await conn.execute("DELETE FROM item_uso_diario WHERE user_id=$1", user_id)
                 await conn.execute("DELETE FROM bichos_players WHERE user_id=$1", user_id)
-                await conn.execute("DELETE FROM christmas_gift_balances WHERE user_id=$1", user_id)
-                await conn.execute("DELETE FROM christmas_gift_daily WHERE user_id=$1", user_id)
-                await conn.execute("""
-                    DELETE FROM item_use_log_outbox WHERE id IN (
-                        SELECT 'christmas-gift:' || request_id FROM christmas_gift_sends
-                        WHERE sender_id=$1 OR target_id=$1
-                    )
-                """, user_id)
-                await conn.execute("DELETE FROM christmas_gift_sends WHERE sender_id=$1 OR target_id=$1", user_id)
-                await conn.execute("DELETE FROM christmas_grinch_cooldowns WHERE robber_id=$1 OR victim_id=$1", user_id)
                 inventory_rows = await conn.fetch(
                     "SELECT item_id, cantidad FROM inventario WHERE user_id=$1 FOR UPDATE",
                     user_id,
@@ -1765,7 +1597,6 @@ async def transfer_balance(
     track_sender_event: bool = True,
     track_recipient_event: bool = True,
     victim_protection_seconds: int = 0,
-    steal_christmas_gifts: bool = False,
 ):
     """Transfiere balance y, opcionalmente, protege al remitente robado."""
     if amount <= 0 or sender_id == recipient_id:
@@ -1788,9 +1619,6 @@ async def transfer_balance(
 
         sender_balance = sender["balance"] - amount
         recipient_balance = recipient["balance"] + amount
-        gift_balances = None
-        gift_status = None
-        gifts_stolen = 0
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await conn.fetch(
@@ -1855,9 +1683,6 @@ async def transfer_balance(
                         sender_id,
                         protection_expires_at,
                     )
-                if steal_christmas_gifts:
-                    gift_status, gift_balances, gifts_stolen = await _steal_grinch_gifts(conn, sender_id, recipient_id, now)
-
         cache.update_cached_balance(
             sender_id,
             -amount,
@@ -1868,15 +1693,10 @@ async def transfer_balance(
             amount,
             track_event=track_recipient_event,
         )
-        if gift_balances is not None:
-            cache.set_christmas_gift_balance(sender_id, gift_balances[0])
-            cache.set_christmas_gift_balance(recipient_id, gift_balances[1])
         return {
             "ok": True,
             "amount": amount,
             "victim_protection_expires_at": protection_expires_at,
-            "gifts": gifts_stolen,
-            "gift_status": gift_status,
         }
 
 
@@ -2461,7 +2281,6 @@ async def finalize_wager(
                     payout,
                     wager_id,
                 )
-                gifts = 0
                 memo_cooldown = None
                 if status != "refunded" and wager.get("game") == "memo":
                     from core.config import memo_config
@@ -2472,12 +2291,6 @@ async def finalize_wager(
                         VALUES ('user', $1, 'memo', $2)
                         ON CONFLICT (scope_type, scope_id, command) DO UPDATE SET expira_en=EXCLUDED.expira_en
                     """, user_id, memo_cooldown)
-                if status != "refunded" and wager.get("game") in GIFT_GAMES and christmas_drop_active():
-                    outcome = "win" if payout > wager["amount"] else "loss" if payout == 0 else "push"
-                    gifts = gift_reward(wager["game"], outcome)
-                    if gifts:
-                        gift_balance = await _credit_christmas_gifts(conn, user_id, gifts)
-
         if payout:
             if source == "balance":
                 cache.update_cached_balance(user_id, payout, track_event=False)
@@ -2485,15 +2298,12 @@ async def finalize_wager(
                 cache.update_cached_bank(user_id, payout, track_event=False)
 
 
-        if gifts:
-            cache.set_christmas_gift_balance(user_id, gift_balance)
         return {
             "ok": True,
             "user_id": user_id,
             "amount": wager["amount"],
             "payout": payout,
             "status": status,
-            "gifts": gifts,
             "memo_cooldown": memo_cooldown,
         }
 
@@ -2628,7 +2438,6 @@ async def finalize_wager_session(
     refund: bool = False,
     only_if_expired: bool = False,
     game_cooldowns: dict[int, float] | None = None,
-    gift_players: tuple[int, ...] = (),
 ):
     """Liquida en una única transacción todas las apuestas pendientes de una sesión."""
     payouts = payouts or {}
@@ -2657,7 +2466,6 @@ async def finalize_wager_session(
             for user_id in user_ids
         }
         settlements = []
-        gifts, gift_balances = {}, {}
 
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -2682,7 +2490,6 @@ async def finalize_wager_session(
                 ):
                     return {"ok": False, "reason": "not_pending", "count": 0}
 
-                reward_gifts = tic_tac_toe and not refund and gift_players and christmas_drop_active()
                 for wager in locked_rows:
                     payout = (
                         wager["amount"]
@@ -2714,14 +2521,6 @@ async def finalize_wager_session(
                         wager["id"],
                     )
                     settlements.append((dict(wager), payout, status))
-                    if reward_gifts and wager["user_id"] in gift_players:
-                        uid = wager["user_id"]
-                        outcome = "win" if payout > wager["amount"] else "loss" if payout == 0 else "push"
-                        quantity = gift_reward(TIC_TAC_TOE_GAME, outcome)
-                        if quantity:
-                            gift_balances[uid] = await _credit_christmas_gifts(conn, uid, quantity)
-                            gifts[uid] = quantity
-
                 for user_id, state in states.items():
                     if tic_tac_toe:
                         payout = sum(payout for wager, payout, _ in settlements if wager["user_id"] == user_id)
@@ -2750,9 +2549,7 @@ async def finalize_wager_session(
         if tic_tac_toe:
             for uid, state in states.items():
                 cache.set_cache(uid, state)
-            for uid, balance in gift_balances.items():
-                cache.set_christmas_gift_balance(uid, balance)
-            return {"ok": True, "count": len(settlements), "gifts": gifts}
+            return {"ok": True, "count": len(settlements)}
 
         for wager, payout, status in settlements:
             if payout:
@@ -2774,9 +2571,8 @@ async def finalize_wager_session(
 
 
 async def settle_wager_session(session_id: str, payouts: dict[str, int], *,
-                               game_cooldowns: dict[int, float] | None = None,
-                               gift_players: tuple[int, ...] = ()):
-    return await finalize_wager_session(session_id, payouts, game_cooldowns=game_cooldowns, gift_players=gift_players)
+                               game_cooldowns: dict[int, float] | None = None):
+    return await finalize_wager_session(session_id, payouts, game_cooldowns=game_cooldowns)
 
 
 async def recover_pending_wagers():

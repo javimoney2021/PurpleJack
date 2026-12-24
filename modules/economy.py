@@ -583,7 +583,7 @@ class FinanceView(ui.View):
             logger.warning("No se pudo cerrar el panel de Balance de %s", self.user_id)
 
 
-async def _refresh_finance_message(message, user: dict, user_id: int | None = None) -> bool:
+async def _refresh_finance_message(message, user: dict) -> bool:
     """Actualiza el webhook efímero; un panel vencido no revierte la operación."""
     if message is None or not message.embeds:
         return False
@@ -592,8 +592,6 @@ async def _refresh_finance_message(message, user: dict, user_id: int | None = No
                        value=f"{user['balance']} {COIN}", inline=True)
     embed.set_field_at(1, name=embed.fields[1].name,
                        value=f"{user['bank']} {COIN}", inline=True)
-    if user_id is not None and len(embed.fields) > 2 and embed.fields[2].name == "🎁 Regalos":
-        embed.set_field_at(2, name="🎁 Regalos", value=f"{cache.get_christmas_gift_balance(user_id)} 🎁", inline=True)
     try:
         await message.edit(embed=embed)
     except discord.HTTPException as error:
@@ -649,7 +647,7 @@ class DepositModal(ui.Modal, title="Depositar al Banco"):
 
             # Refrescar datos para actualizar el embed
             user = await get_user(self.user_id)
-            refreshed = await _refresh_finance_message(self.message, user, self.user_id)
+            refreshed = await _refresh_finance_message(self.message, user)
 
             # Informar distribución si el banco se llenó durante el depósito
             if excedente_balance > 0:
@@ -702,7 +700,7 @@ class WithdrawModal(ui.Modal, title="Retirar del Banco"):
                 return await interaction.followup.send("❌ No tienes suficiente en el banco.", ephemeral=True)
 
             user = await get_user(self.user_id)
-            if not await _refresh_finance_message(self.message, user, self.user_id):
+            if not await _refresh_finance_message(self.message, user):
                 await interaction.followup.send(
                     f"✅ Retiro realizado. Balance: **{user['balance']}** {COIN} · "
                     f"Banco: **{user['bank']}** {COIN}.",
@@ -726,7 +724,6 @@ class Economy(commands.Cog):
         )
         embed.add_field(name=f"{COIN} Balance", value=f"{user['balance']} {COIN}", inline=True)
         embed.add_field(name="🏦 Banco",        value=f"{user['bank']} {COIN}",    inline=True)
-        embed.add_field(name="🎁 Regalos", value=f"{cache.get_christmas_gift_balance(ctx.author.id)} 🎁", inline=True)
         embed.set_thumbnail(url=ctx.author.display_avatar.url)
         view = FinanceView(ctx.author.id)
         view.message = await ctx.message.reply(embed=embed, view=view, delete_after=120)

@@ -54,7 +54,7 @@ from core.database import (
     init_db, init_bichos_tables, get_user, load_vieja_config,
     get_bichos_catalog, get_bichos_item_catalog,
     load_items_to_cache, load_cargos_to_cache,
-    load_balance_index, load_member_names, remember_member_name, load_christmas_gift_balances,
+    load_balance_index, load_member_names, remember_member_name,
     load_collect_config_to_cache, claim_expired_cargos,
     get_cargo_temporal_by_id, mark_cargo_removal_failed,
     release_cargo_claim, delete_cargo_temporal_by_id,
@@ -68,7 +68,6 @@ from core.database import (
     delete_expired_failed_item_use_logs,
 )
 from core import cache
-from core.christmas_reports import christmas_gift_report_worker
 from core.game_reminders import init_game_reminders, game_reminder_worker
 from core.config import (
     AYUDA_CHANNEL_ID, LOG_CHANNEL_ID, STAFF_ROLE_ID, PUNISHMENT_ROLE_ID,
@@ -199,8 +198,6 @@ cargos_task = None
 wager_recovery_task = None
 inactive_purge_task = None
 log_cleanup_task = None
-christmas_report_task = None
-christmas_gift_cache_loaded = False
 game_reminder_task = None
 cache_flush_task = None
 slash_sync_done = False
@@ -705,30 +702,11 @@ async def sync_slash_commands(client: commands.Bot) -> set[str]:
     return published_names
 
 
-def verify_christmas_cog(client, published_names, *, cache_loaded: bool, report_active: bool) -> None:
-    missing = []
-    if client.get_cog("Staff") is None:
-        missing.append("cog Staff")
-    missing.extend(f"/{name}" for name in sorted({"dar_regalos", "remover_regalos"} - published_names))
-    if not cache_loaded:
-        missing.append("caché de saldos")
-    if not report_active and not TEST_MODE:
-        missing.append("tarea de reporte diario")
-    if missing:
-        logger.warning("[NAVIDAD:VERIFY] Verificación incompleta: %s.", ", ".join(missing))
-        return
-    logger.info(
-        "[NAVIDAD:OK] Gestión de regalos verificada: cog Staff activo; "
-        "/dar_regalos y /remover_regalos publicados; saldos cargados en RAM; reporte %s.",
-        "programado a las 00:01 BRT (conteo de 12:00 a 23:59 del día anterior)" if report_active else "desactivado en modo prueba",
-    )
-
-
 @bot.event
 async def on_ready():
     global cargos_task, wager_recovery_task
     global inactive_purge_task, log_cleanup_task, game_reminder_task, slash_sync_done
-    global cache_flush_task, christmas_report_task
+    global cache_flush_task
     logger.info(f"Bot conectado como {bot.user}")
     logger.info(
         "Caché iniciada | Flush cada %s segundos",
@@ -736,10 +714,9 @@ async def on_ready():
     )
     logger.info(f"Servidores activos: {len(bot.guilds)}")
 
-    published_names = None
     if not slash_sync_done:
         try:
-            published_names = await sync_slash_commands(bot)
+            await sync_slash_commands(bot)
             await get_user(bot.user.id)
             cache.set_member_name(bot.user.id, bot.user.display_name)
             slash_sync_done = True
@@ -783,15 +760,6 @@ async def on_ready():
         game_reminder_task = asyncio.create_task(
             game_reminder_worker(bot), name="recordatorios-juegos-worker",
         )
-    if not TEST_MODE and (christmas_report_task is None or christmas_report_task.done()):
-        christmas_report_task = asyncio.create_task(
-            christmas_gift_report_worker(bot), name="reporte-regalos-navidad-worker",
-        )
-    if published_names is not None:
-        verify_christmas_cog(
-            bot, published_names, cache_loaded=christmas_gift_cache_loaded,
-            report_active=christmas_report_task is not None and not christmas_report_task.done(),
-        )
     logger.info("\n⫷ 𝙋𝙐𝙍𝙋𝙇𝙀𝙅𝘼𝘾𝙆 𝙀𝙉 𝙇𝙄𝙉𝙀𝘼 ⫸\n")
 
 def _register_shutdown_signal(loop: asyncio.AbstractEventLoop) -> bool:
@@ -811,15 +779,11 @@ def _register_shutdown_signal(loop: asyncio.AbstractEventLoop) -> bool:
 
 def run_bot():
     async def main():
-        global christmas_gift_cache_loaded
         loop = asyncio.get_running_loop()
         _register_shutdown_signal(loop)
 
         await _startup_step("PostgreSQL y esquema", init_db())
         await _startup_step("Configuración de 3 en Raya", load_vieja_config())
-        gift_balances = await _startup_step("Caché de regalos", load_christmas_gift_balances())
-        christmas_gift_cache_loaded = True
-        logger.info("Saldos de regalos en RAM: %s usuario(s).", gift_balances)
         await _startup_step("Tablas Bichos World", init_bichos_tables())
         bichos_catalogo = await _startup_step("Catálogo de Bichos", get_bichos_catalog())
         logger.info(

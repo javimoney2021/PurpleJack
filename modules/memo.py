@@ -4,7 +4,6 @@ import logging
 import random
 import time
 from discord.ext import commands
-from core.christmas_rules import gift_notice
 from core.database import (
     get_user,
     get_command_cooldown,
@@ -150,7 +149,7 @@ class MemoView(discord.ui.View):
         self.stop()
         try:
             await self._editar_tablero(interaction, embed=self._build_embed(
-                estado=estado + gift_notice("memo", settlement.get("gifts", 0)), thumbnail_url=thumbnail,
+                estado=estado, thumbnail_url=thumbnail,
             ))
         finally:
             _active_memo.discard(self.author.id)

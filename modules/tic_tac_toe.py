@@ -7,7 +7,6 @@ import time
 import discord
 from discord.ext import commands
 
-from core.christmas_rules import gift_notice
 from core.config import COIN, COORDINADOR_ROLE_ID, JUGAR_MIN_BET, VIEJA_UNAVAILABLE, vieja_config
 from core.database import (
     clear_user_game_cooldown,
@@ -278,14 +277,10 @@ class Match:
         cooldown_seconds = vieja_config["cooldown_seconds"]
         expires_at = time.time() + cooldown_seconds
         cooldowns = {uid: expires_at for uid in self.wagers if uid != self.bot_user.id} if cooldown_seconds else {}
-        humans = tuple(uid for uid in self.wagers if uid != self.bot_user.id)
-        result = await settle_wager_session(self.session_id, payouts, game_cooldowns=cooldowns or None,
-                                            gift_players=humans)
+        result = await settle_wager_session(self.session_id, payouts, game_cooldowns=cooldowns or None)
         if not result["ok"]:
             await self.cancel("La partida ya no está activa.")
             return
-        for uid, amount in result.get("gifts", {}).items():
-            text += f"\n<@{uid}> · {gift_notice(TIC_TAC_TOE_GAME, amount).strip()}"
         await self.finish(text, line, cooldowns=cooldowns)
 
     async def finish(self, text, line=(), *, cooldowns=None):

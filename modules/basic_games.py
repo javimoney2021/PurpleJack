@@ -2,8 +2,7 @@ from discord.ext import commands
 import random
 import time
 
-from core.database import get_user, resolve_christmas_basic_action
-from core.christmas_rules import gift_notice
+from core.database import get_user, resolve_basic_action
 from core.config import game_config, COIN
 from core import cache as _cache_mod
 from core.cd_boost import resolve_cd_boost, send_cd_boost_notice
@@ -75,12 +74,12 @@ class BasicGames(commands.Cog):
         amount = random.randint(game_config["work"]["min"], game_config["work"]["max"])
         msg = random.choice(WORK_MESSAGES).format(monto=amount)
 
-        result = await resolve_christmas_basic_action(ctx.author.id, "work", now, cooldown, amount, True)
+        result = await resolve_basic_action(ctx.author.id, "work", now, cooldown, amount, True)
         if "expires_at" in result:
             return await ctx.message.reply(f"⏳ Podrás volver a usar **/work** <t:{int(result['expires_at'])}:R>")
 
         nick = ctx.author.nick or ctx.author.display_name
-        response = await ctx.message.reply(f"{nick} {msg}{gift_notice('work', result['gifts'])}", mention_author=False)
+        response = await ctx.message.reply(f"{nick} {msg}", mention_author=False)
         await send_cd_boost_notice(response, ctx.author, cd_boost)
 
     async def crime(self, ctx):
@@ -109,14 +108,14 @@ class BasicGames(commands.Cog):
         success = random.random() <= game_config["crime"]["ganar_prob"]
 
         nick = ctx.author.nick or ctx.author.display_name
-        result = await resolve_christmas_basic_action(ctx.author.id, "crime", now, cooldown, amount, success)
+        result = await resolve_basic_action(ctx.author.id, "crime", now, cooldown, amount, success)
         if "expires_at" in result:
             return await ctx.message.reply(
                 f"**{nick}** ⏳ Podrás volver a cometer un crimen <t:{int(result['expires_at'])}:R>.",
                 delete_after=30,
             )
         msg = random.choice(CRIME_SUCCESS if success else CRIME_FAIL).format(monto=amount)
-        response = await ctx.message.reply(f"{nick} {msg}{gift_notice('crime', result['gifts'])}", mention_author=False)
+        response = await ctx.message.reply(f"{nick} {msg}", mention_author=False)
         await send_cd_boost_notice(response, ctx.author, cd_boost)
 
 
