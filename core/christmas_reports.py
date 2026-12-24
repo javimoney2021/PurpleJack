@@ -23,7 +23,7 @@ async def publish_christmas_gift_report(bot, day: date) -> None:
         for user, winner in zip(users, winners):
             gifts = winner["received"]
             tie = " 🤝 Empate" if counts[gifts] > 1 else ""
-            lines.append(f"¡Felicidades **<@{user.id}>**! Conseguiste **{gifts:,} 🎁** el día de hoy!{tie}")
+            lines.append(f"¡Felicidades **<@{user.id}>**! Conseguiste **{gifts:,} 🎁** el día de ayer!{tie}")
         await channel.send(
             "\n".join(lines),
             allowed_mentions=discord.AllowedMentions(users=users, roles=False, everyone=False),
@@ -37,12 +37,12 @@ async def christmas_gift_report_worker(bot) -> None:
     await bot.wait_until_ready()
     while not bot.is_closed():
         now = datetime.now(BRT)
-        cutoff = now.replace(hour=22, minute=0, second=0, microsecond=0)
+        cutoff = now.replace(hour=0, minute=1, second=0, microsecond=0)
         if now < cutoff:
             await asyncio.sleep((cutoff - now).total_seconds())
             continue
         try:
-            await publish_christmas_gift_report(bot, now.date())
+            await publish_christmas_gift_report(bot, (now - timedelta(days=1)).date())
         except Exception:
             logger.exception("No se pudo publicar el Top 3 de regalos")
             await asyncio.sleep(60)

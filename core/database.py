@@ -891,13 +891,14 @@ async def record_christmas_gifts_received(conn, user_id: int, quantity: int,
                                         received_at: datetime | None = None) -> None:
     """Registra ingresos dentro del horario; llamar en la transacción del abono."""
     local = received_at.astimezone(BRT) if received_at is not None else datetime.now(BRT)
-    if quantity <= 0 or not 8 <= local.hour < 22:
+    if quantity <= 0 or local.hour < 12:
         return
     await conn.execute("""
-        INSERT INTO christmas_gift_daily (day, user_id, received)
-        VALUES ($1, $2, $3)
+        INSERT INTO christmas_gift_daily (day, user_id, received, received_noon)
+        VALUES ($1, $2, $3, $3)
         ON CONFLICT (day, user_id) DO UPDATE
-        SET received = christmas_gift_daily.received + EXCLUDED.received
+        SET received = christmas_gift_daily.received + EXCLUDED.received,
+            received_noon = christmas_gift_daily.received_noon + EXCLUDED.received_noon
     """, local.date(), user_id, quantity)
 
 
@@ -912,9 +913,9 @@ async def claim_christmas_gift_report(day: date):
             if claimed is None:
                 return []
             return await conn.fetch("""
-                SELECT user_id, received FROM christmas_gift_daily
-                WHERE day=$1
-                ORDER BY received DESC, user_id ASC LIMIT 3
+                SELECT user_id, received_noon AS received FROM christmas_gift_daily
+                WHERE day=$1 AND received_noon > 0
+                ORDER BY received_noon DESC, user_id ASC LIMIT 3
             """, day)
 
 
@@ -949,9 +950,11 @@ async def init_db():
                 day DATE NOT NULL,
                 user_id BIGINT NOT NULL,
                 received BIGINT NOT NULL CHECK (received > 0),
+                received_noon BIGINT NOT NULL DEFAULT 0 CHECK (received_noon >= 0),
                 PRIMARY KEY (day, user_id)
             );
             CREATE INDEX IF NOT EXISTS christmas_gift_daily_user_idx ON christmas_gift_daily (user_id);
+            ALTER TABLE christmas_gift_daily ADD COLUMN IF NOT EXISTS received_noon BIGINT NOT NULL DEFAULT 0 CHECK (received_noon >= 0);
             CREATE TABLE IF NOT EXISTS christmas_gift_reports (day DATE PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS christmas_gift_sends (
                 sender_id BIGINT NOT NULL,

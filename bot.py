@@ -720,7 +720,7 @@ def verify_christmas_cog(client, published_names, *, cache_loaded: bool, report_
     logger.info(
         "[NAVIDAD:OK] Gestión de regalos verificada: cog Staff activo; "
         "/dar_regalos y /remover_regalos publicados; saldos cargados en RAM; reporte %s.",
-        "programado a las 22:00 BRT" if report_active else "desactivado en modo prueba",
+        "programado a las 00:01 BRT (conteo de 12:00 a 23:59 del día anterior)" if report_active else "desactivado en modo prueba",
     )
 
 

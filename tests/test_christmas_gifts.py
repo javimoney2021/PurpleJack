@@ -149,13 +149,14 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("gifts >= $2", remove.args[0])
         self.assertEqual(insufficient.args[1:], (42, 1))
 
-    async def test_daily_window_counts_only_receipts_between_08_and_22_brt(self):
+    async def test_daily_window_counts_only_receipts_between_noon_and_midnight_brt(self):
         conn = SimpleNamespace(execute=AsyncMock())
-        for hour, minute in ((7, 59), (8, 0), (21, 59), (22, 0)):
+        for hour, minute in ((0, 0), (11, 59), (12, 0), (21, 59), (22, 0), (23, 59)):
             await database.record_christmas_gifts_received(
                 conn, 42, 2, datetime(2026, 12, 5, hour, minute, tzinfo=BRT),
             )
-        self.assertEqual(conn.execute.await_count, 2)
+        self.assertEqual(conn.execute.await_count, 4)
+        self.assertIn("received_noon", conn.execute.await_args.args[0])
         self.assertEqual(conn.execute.await_args.args[1:], (datetime(2026, 12, 5).date(), 42, 2))
 
     async def test_report_posts_once_and_mentions_only_winner(self):
@@ -171,6 +172,33 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         channel.send.assert_awaited_once()
         self.assertIn("**<@42>**! Conseguiste **17 🎁**", channel.send.await_args.args[0])
 
+    async def test_report_worker_at_midnight_waits_then_announces_previous_day(self):
+        from core.christmas_reports import christmas_gift_report_worker
+
+        bot = SimpleNamespace(wait_until_ready=AsyncMock(), is_closed=MagicMock(side_effect=[False, False, True]))
+        before = datetime(2026, 12, 24, 0, 0, 59, tzinfo=BRT)
+        cutoff = datetime(2026, 12, 24, 0, 1, tzinfo=BRT)
+        with patch("core.christmas_reports.datetime") as clock, \
+             patch("core.christmas_reports.asyncio.sleep", new=AsyncMock()) as sleep, \
+             patch("core.christmas_reports.publish_christmas_gift_report", new=AsyncMock()) as publish:
+            clock.now.side_effect = [before, cutoff, cutoff]
+            await christmas_gift_report_worker(bot)
+        publish.assert_awaited_once_with(bot, datetime(2026, 12, 23).date())
+        self.assertEqual([call.args[0] for call in sleep.await_args_list], [1, 86400])
+
+    async def test_report_uses_only_new_noon_counter(self):
+        pool, conn = MagicMock(), MagicMock()
+        pool.acquire.return_value.__aenter__.return_value = conn
+        conn.fetchval = AsyncMock(return_value=True)
+        conn.fetch = AsyncMock(return_value=[])
+        day = datetime(2026, 12, 23).date()
+        with patch.object(database, "pool", pool):
+            await database.claim_christmas_gift_report(day)
+        query = conn.fetch.await_args.args[0]
+        self.assertIn("received_noon AS received", query)
+        self.assertIn("received_noon > 0", query)
+        self.assertEqual(conn.fetch.await_args.args[1], day)
+
     async def test_top_three_reports_each_total_and_marks_ties(self):
         channel = SimpleNamespace(send=AsyncMock())
         bot = SimpleNamespace(get_channel=MagicMock(return_value=channel))
@@ -182,9 +210,9 @@ class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
         channel.send.assert_awaited_once()
         self.assertEqual(channel.send.await_args.args[0].splitlines(), [
             "🏆 **Top 3 de regalos del día**",
-            "¡Felicidades **<@42>**! Conseguiste **500 🎁** el día de hoy! 🤝 Empate",
-            "¡Felicidades **<@43>**! Conseguiste **500 🎁** el día de hoy! 🤝 Empate",
-            "¡Felicidades **<@44>**! Conseguiste **200 🎁** el día de hoy!",
+            "¡Felicidades **<@42>**! Conseguiste **500 🎁** el día de ayer! 🤝 Empate",
+            "¡Felicidades **<@43>**! Conseguiste **500 🎁** el día de ayer! 🤝 Empate",
+            "¡Felicidades **<@44>**! Conseguiste **200 🎁** el día de ayer!",
         ])
         self.assertEqual([user.id for user in channel.send.await_args.kwargs["allowed_mentions"].users],
                          [42, 43, 44])
