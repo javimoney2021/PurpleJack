@@ -9,46 +9,19 @@ os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
 
 from core import cache, database
 from core.config import BRT, COORDINADOR_ROLE_ID, STAFF_ROLE_ID, LOG_CHANNEL_ID
-from core.christmas_reports import publish_christmas_drop_notice, publish_christmas_gift_report
-from core.christmas_rules import CHRISTMAS_DROP_CHANNEL_ID, CHRISTMAS_DROP_ROLE_ID, christmas_drop_active, gift_reward
+from core.christmas_reports import publish_christmas_gift_report
+from core.christmas_rules import christmas_drop_active, gift_reward
 from modules.player_commands import PlayerCommands
 from modules.staff import Staff
 
 
 class ChristmasGiftTests(unittest.IsolatedAsyncioTestCase):
-    def test_drop_switch_uses_brt_and_all_boundaries(self):
-        for hour, minute, enabled in (
-            (0, 0, False), (11, 59, False), (12, 0, True), (14, 59, True),
-            (15, 0, False), (16, 59, False), (17, 0, True), (19, 59, True),
-            (20, 0, False), (21, 29, False), (21, 30, True), (21, 57, True),
-            (21, 58, False), (23, 59, False),
-        ):
-            now = datetime(2026, 12, 8, hour, minute, 59, tzinfo=BRT)
-            self.assertIs(christmas_drop_active(now), enabled, now)
-        self.assertTrue(christmas_drop_active(datetime.fromisoformat("2026-12-08T15:00:00+00:00")))
-
-    async def test_drop_notices_ping_only_the_role_and_last_close_is_silent(self):
-        channel = SimpleNamespace(send=AsyncMock())
-        bot = SimpleNamespace(get_channel=MagicMock(return_value=channel))
-        with patch("core.christmas_reports.claim_maintenance_job", new=AsyncMock(
-            side_effect=[{"claimed": True}] * 5 + [{"claimed": False}],
-        )) as claim:
-            for hour, minute in ((12, 0), (15, 0), (17, 0), (20, 0), (21, 30), (21, 30)):
-                await publish_christmas_drop_notice(bot, datetime(2026, 12, 8, hour, minute, tzinfo=BRT))
-            next_boundary = await publish_christmas_drop_notice(bot, datetime(2026, 12, 8, 21, 58, tzinfo=BRT))
-        self.assertEqual(next_boundary, datetime(2026, 12, 9, 12, 0, tzinfo=BRT))
-        self.assertEqual(claim.await_count, 6)
-        self.assertEqual(channel.send.await_count, 5)
-        bot.get_channel.assert_called_with(CHRISTMAS_DROP_CHANNEL_ID)
-        sent = channel.send.await_args_list
-        self.assertEqual(sent[0].args, sent[2].args)
-        self.assertEqual(sent[1].args, sent[3].args)
-        self.assertIn("Activado **🎁**", sent[0].args[0])
-        self.assertIn("Pausado **<:1Botao:1443983971485483171>**", sent[1].args[0])
-        self.assertIn("***La Nave cerrará pronto...***", sent[4].args[0])
-        for call in sent:
-            self.assertTrue(call.args[0].endswith(f"-# <@&{CHRISTMAS_DROP_ROLE_ID}>"))
-            self.assertEqual([role.id for role in call.kwargs["allowed_mentions"].roles], [CHRISTMAS_DROP_ROLE_ID])
+    def test_drop_is_active_at_every_minute_of_day(self):
+        for hour in range(24):
+            for minute in range(60):
+                now = datetime(2026, 12, 8, hour, minute, 59, tzinfo=BRT)
+                self.assertTrue(christmas_drop_active(now), now)
+        self.assertTrue(christmas_drop_active())
 
     async def test_grinch_cooldown_is_per_pair_and_only_extended_by_success(self):
         conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[4600, None, 4600, None]), execute=AsyncMock())
